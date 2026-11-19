@@ -728,11 +728,26 @@ function readBlock(s, i, open, ctx) {  switch (open.kind) {
 const NAME_OK = /^[A-Za-z0-9_.:-]{1,128}$/;
 const ID_OK = /^[A-Za-z0-9_.:-]{1,256}$/;
 
+// A replay inside one XML argument field is redundant only when every full
+// copy is identical. Leave conflicting or partial data for strict validation.
+function collapseRepeatedXmlArguments(text) {
+  if (text[0] !== '{') return text;
+  const end = jsonValueEnd(text, 0);
+  if (end < 0 || end === text.length) return text;
+  const first = text.slice(0, end);
+  let cursor = end;
+  while (cursor < text.length) {
+    while (cursor < text.length && /[ \t\r\n]/.test(text[cursor])) cursor += 1;
+    if (!text.startsWith(first, cursor)) return text;
+    cursor += end;
+  }
+  return first;
+}
+
 /**
  * 解析 <tool_call> 内嵌 XML 子标签形态（qoder-intl 真实出现过的写法）：
  *   <tool_call>\n<id>call_x</id>\n<name>bash</name>\n<arguments>{json}</arguments>\n</tool_call>
- * arguments 子标签体是完整参数对象（应用孤立反斜杠修复）；其余子标签按标量参数收集。
- * JSON 修不好时把原文透传（lenientArguments），让工具执行端报错自愈。
+ * arguments 子标签体经过统一的 JSON 对象校验。其余子标签按标量参数收集。
  */
 function readXmlToolChildren(s, start) {
   const fields = {};
@@ -755,13 +770,7 @@ function readXmlToolChildren(s, start) {
     } else if (tag === 'name') {
       fields.name = body.trim();
     } else if (tag === 'arguments' || tag === 'parameters') {
-      const trimmed = body.trim();
-      let value = null;
-      try { value = JSON.parse(trimmed); } catch {
-        const repaired = trimmed.replace(/\\(?![\\/"bfnrtu])/g, '\\\\');
-        try { value = JSON.parse(repaired); } catch { /* 修不好：原文透传 */ }
-      }
-      fields.arguments = value != null ? { json: JSON.stringify(value) } : { json: trimmed, lenient: true };
+      fields.arguments = collapseRepeatedXmlArguments(body.trim());
     } else if (tag === 'parameter' || tag === 'invoke' || tag === 'tool_call') {
       return null; // 别的方言，交给各自的处理器
     } else if (body.trim()) {
@@ -770,16 +779,7 @@ function readXmlToolChildren(s, start) {
     i = skipSpace(s, bodyStart + close.index + close[0].length);
   }
   if (!sawChild || !fields.name || !NAME_OK.test(fields.name)) return null;
-  let argumentsText = '{}';
-  let lenientArguments = false;
-  if (fields.arguments) {
-    argumentsText = fields.arguments.json;
-    lenientArguments = fields.arguments.lenient === true;
-  } else if (Object.keys(params).length) {
-    argumentsText = JSON.stringify(params);
-  }
-  const call = { name: fields.name, arguments: argumentsText };
-  if (lenientArguments) call.lenientArguments = true;
+  const call = { name: fields.name, arguments: fields.arguments ?? JSON.stringify(params) };
   if (fields.id && ID_OK.test(fields.id)) call.id = fields.id;
   return { calls: [call], end: i };
 }
@@ -795,16 +795,12 @@ function normalizeCall(raw, allowed, issues) {
     try { argsText = JSON.stringify(argsText); } catch { issues.bad_arguments = (issues.bad_arguments || 0) + 1; return null; }
   }
   if (!argsText.trim()) argsText = '{}';
-  if (raw.lenientArguments !== true) {
-    let parsed;
-    try { parsed = JSON.parse(argsText); } catch { issues.bad_arguments = (issues.bad_arguments || 0) + 1; return null; }
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      issues.bad_arguments = (issues.bad_arguments || 0) + 1;
-      return null;
-    }
+  let parsed;
+  try { parsed = JSON.parse(argsText); } catch { issues.bad_arguments = (issues.bad_arguments || 0) + 1; return null; }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    issues.bad_arguments = (issues.bad_arguments || 0) + 1;
+    return null;
   }
-  // lenientArguments：模型把 arguments 的 JSON 转义写坏了，原文透传 ——
-  // 工具执行端报错后模型自己修正，而不是丢掉整个调用漏标记给用户。
   const id = typeof raw.id === 'string' && ID_OK.test(raw.id) ? { id: raw.id } : {};
   return { ...id, name, arguments: argsText };
 }

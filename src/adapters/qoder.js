@@ -245,9 +245,10 @@ async function* streamQoderRequest(cfg, { model, messages, signal, tools, functi
   let toolIdx = 0, resultSeen = false, upstreamReason = null;
   let observedZero = false, observedPositive = false;
   const boundary = { done: true, finishReason: 'tool_calls', terminationReason: 'tool_turn_boundary' };
-  // 标记解析统一交给 markup.js：解析不出调用就降级成正文，不再因为拼写问题
-  // 把整轮打成 502（旧 QoderLiteralGuard 的行为）。
   const renderParsed = function* (parsed) {
+    if (sieve.issues.bad_arguments) {
+      throw qoderFailure('upstream_invalid_tool_arguments', 'Qoder 返回的工具参数不是完整的 JSON 对象，本轮未完成');
+    }
     if (parsed.text) yield { text: parsed.text };
     for (const call of parsed.calls) yield { toolCall: { index: toolIdx++, id: call.id, name: call.name, arguments: call.arguments } };
   };
