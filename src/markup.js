@@ -1116,8 +1116,54 @@ export class MarkupSink {
     return null;
   }
 
+  #flushSettled(settle) {
+    // A non-tool block may share a delta with the next call's partial opener.
+    // Emit only the complete ordinary block, then scan its suffix normally so
+    // a trailing '<' (or backtick) remains buffered for the next delta.
+    let blockEnd = 0;
+    if (this.mode === 'json') blockEnd = jsonValueEnd(this.held, 0);
+    else if (this.mode === 'fence' || this.mode === 'inert') {
+      const header = this.held.indexOf('\n');
+      const ticks = /^`{3,}/.exec(this.held)?.[0].length || 3;
+      const close = new RegExp('(?:^|\n)[ \\t]*`{' + ticks + ',}[ \\t]*\\r?\\n').exec(this.held.slice(header + 1));
+      if (close) blockEnd = header + 1 + close.index + close[0].length;
+    }
+    if (blockEnd > 0 && blockEnd < this.held.length
+      && !parseMarkup(this.held.slice(0, blockEnd), { ...this.opts, silent: true }).calls.length) {
+      const rest = this.held.slice(blockEnd);
+      this.held = this.held.slice(0, blockEnd);
+      const lineStart = /(?:^|\n)[ \t\r]*$/.test(this.held);
+      const out = this.flush();
+      this.lineStart = lineStart;
+      return { ...out, remainder: rest };
+    }
+    const lineStart = /(?:^|\n)[ \t\r]*$/.test(this.held);
+    const out = this.flush();
+    // Ordinary JSON and code fences also settle. Only accepted calls can
+    // establish a tool batch or stop the adapter at a tool-turn boundary.
+    if (out.calls.length) {
+      if (settle === 'hard') this.finished = true;
+      else this.afterBatch = true;
+    } else this.lineStart = lineStart;
+    return out;
+  }
 
   push(delta) {
+    let out = this.#pushChunk(delta);
+    if (!out.remainder) return out;
+    const text = [], calls = [];
+    // Re-scan ordinary-block suffixes iteratively: a delta can contain many
+    // code blocks, and each suffix may itself end in a partial tool frame.
+    while (true) {
+      text.push(out.text);
+      calls.push(...out.calls);
+      if (!out.remainder || this.finished) break;
+      out = this.#pushChunk(out.remainder);
+    }
+    return { text: text.join(''), calls };
+  }
+
+  #pushChunk(delta) {
     let chunk = typeof delta === 'string' ? delta : '';
     if (!chunk) return EMPTY;
     if (this.disabled) return { text: chunk, calls: [], issues: [] };
@@ -1161,9 +1207,7 @@ export class MarkupSink {
       if (settle) {
         // hard: 本轮到此为止（自编结果 / strict 通道的正文）
         // soft: 这一批写完了，但后面可能还有并列批次或正文
-        if (settle === 'hard') this.finished = true;
-        else if (this.mode !== 'inert') this.afterBatch = true;
-        return this.flush();
+        return this.#flushSettled(settle);
       }
       return EMPTY;
     }
@@ -1254,10 +1298,8 @@ export class MarkupSink {
     // 裸 JSON / 围栏：值一闭合就判定；标记块判定为收尾时本轮直接结束
     const settle = this.#settled();
     if (settle) {
-      if (settle === 'hard') this.finished = true;
-      else if (this.mode !== 'inert') this.afterBatch = true;
-      const done = this.flush();
-      return { text: head + done.text, calls: done.calls };
+      const done = this.#flushSettled(settle);
+      return { ...done, text: head + done.text };
     }
     return head ? { text: head, calls: [] } : EMPTY;
   }

@@ -43,6 +43,7 @@ __pycache__/
 !/tools/test_gateway_watch.mjs
 !/tools/test_harness_reasoning_gateway.mjs
 !/tools/test_markup.mjs
+!/tools/test_markup_boundary.mjs
 !/tools/test_network_access.mjs
 !/tools/test_provider_routing.mjs
 !/tools/test_qoder_compaction.mjs
@@ -53,4 +54,5 @@ __pycache__/
 !/tools/test_trae_desktop_metadata.mjs
 !/tools/test_usage_periods.mjs
 !/tools/test_workbuddy_auth.mjs
+!/tools/test_workbuddy_adapter.mjs
 !/tools/test_workbuddy_models.mjs
