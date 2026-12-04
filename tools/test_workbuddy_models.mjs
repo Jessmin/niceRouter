@@ -160,28 +160,32 @@ test('a signed-in installation can use a catalogue before the first official cac
       mkdirSync(dirname(file), { recursive: true });
       writeFileSync(file, 'fixture');
     }
-    writeFileSync(packagedProduct, JSON.stringify({ models: [chat('default'), chat('packaged-model')] }));
-    writeFileSync(cfg.modelsFile, JSON.stringify({ models: [{ id: 'snapshot-model' }] }));
+    writeFileSync(packagedProduct, JSON.stringify({ models: [chat('default'), chat('deepseek-packaged')] }));
+    writeFileSync(cfg.modelsFile, JSON.stringify({ models: [{ id: 'auto' }, { id: 'MiniMax-snapshot' },
+      { id: 'other-model', display: 'DeepSeek' }, { id: 'minimaximum' }] }));
 
     assert.equal(existsSync(cfg.productFile), false);
     assert.equal(cfg.enabled(), true);
-    assert.deepEqual(cfg.models().map(({ id }) => id), ['snapshot-model']);
+    assert.deepEqual(cfg.models().map(({ id }) => id), ['MiniMax-snapshot']);
     assert.equal(workbuddyCliEnv(cfg).ACC_PRODUCT_CONFIG_PATH, undefined);
 
     rmSync(cfg.modelsFile);
-    assert.deepEqual(cfg.models().map(({ id }) => id), ['default', 'packaged-model']);
+    assert.deepEqual(cfg.models().map(({ id }) => id), ['deepseek-packaged']);
 
     mkdirSync(dirname(cfg.productFile));
     writeFileSync(cfg.productFile, 'invalid product data');
     assert.equal(workbuddyCliEnv(cfg).ACC_PRODUCT_CONFIG_PATH, undefined);
-    writeFileSync(cfg.productFile, JSON.stringify({ models: [chat('cached-model')] }));
-    assert.deepEqual(cfg.models().map(({ id }) => id), ['cached-model', 'default']);
+    writeFileSync(cfg.productFile, JSON.stringify({ models: [chat('deepseek-cached'), chat('minimax-cached'),
+      chat('glm-fixture', { aliases: ['deepseek-alias'] }), chat('minimax-media', { tags: ['text-to-image'] })] }));
+    assert.deepEqual(cfg.models().map(({ id }) => id), ['deepseek-cached', 'minimax-cached']);
     assert.equal(workbuddyCliEnv(cfg).ACC_PRODUCT_CONFIG_PATH, cfg.productFile);
+    writeFileSync(cfg.productFile, JSON.stringify({ models: [chat('glm-fixture')] }));
+    assert.deepEqual(cfg.models(), []);
 
     rmSync(cfg.productFile);
     mkdirSync(cfg.productFile);
     assert.equal(cfg.enabled(), true);
-    assert.deepEqual(cfg.models().map(({ id }) => id), ['default', 'packaged-model']);
+    assert.deepEqual(cfg.models().map(({ id }) => id), ['deepseek-packaged']);
     assert.equal(workbuddyCliEnv(cfg).ACC_PRODUCT_CONFIG_PATH, undefined);
   } finally {
     rmSync(installDir, { recursive: true, force: true });

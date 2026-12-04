@@ -11,6 +11,14 @@ const positive = (value) => typeof value === 'number' && Number.isFinite(value) 
 const strings = (value) => Array.isArray(value) ? [...new Set(value.filter((item) => typeof item === 'string' && item.length))] : [];
 const object = (value) => value && typeof value === 'object' && !Array.isArray(value);
 
+// Use the canonical ID so display names and automatic routing aliases cannot
+// expose a model outside the two families the gateway serves.
+export function isWorkbuddyGatewayModel(model) {
+  const id = model?.id;
+  return typeof id === 'string' && /^(?:deepseek|minimax)(?:-|$)/i.test(id)
+    && !/^deepseek-(?:v3|r1)(?:[._-]|$)/i.test(id);
+}
+
 /**
  * Match the official remote configuration merge: remote IDs own the catalogue;
  * matching local definitions only supply missing top-level metadata. The one

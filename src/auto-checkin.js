@@ -53,6 +53,7 @@ function claimKey(checkin, provider, currentTime) {
  */
 export function createAutoCheckin({
   getProviders,
+  isRegisteredProvider = () => true,
   stateFile,
   intervalMs = DEFAULT_INTERVAL,
   enabled = process.env.AUTO_CHECKIN_ENABLED !== '0',
@@ -93,11 +94,17 @@ export function createAutoCheckin({
     return { ...visible };
   };
   function status() {
+    // Historical records stay on disk, including accounts for retired providers.
+    const visibleAccounts = Object.create(null);
+    for (const [key, record] of accounts) {
+      const providers = record.providers.filter(isRegisteredProvider);
+      if (providers.length) visibleAccounts[key] = { ...publicRecord(record), providers };
+    }
     return {
       enabled: Boolean(enabled), started, running: Boolean(inFlight), intervalMs: interval,
       lastRunAt, lastFinishedAt, nextRunAt, lastError, persistenceError,
-      accounts: Object.fromEntries([...accounts].map(([key, record]) => [key, { ...publicRecord(record), providers: [...record.providers] }])),
-      providers: Object.fromEntries([...bindings].map(([name, key]) => [name, publicRecord(accounts.get(key))])),
+      accounts: visibleAccounts,
+      providers: Object.fromEntries([...bindings].filter(([name]) => isRegisteredProvider(name)).map(([name, key]) => [name, publicRecord(accounts.get(key))])),
     };
   }
 

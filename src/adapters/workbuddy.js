@@ -3,7 +3,7 @@ import { mkdirSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import { workbuddyConfig } from '../workbuddy-config.js';
-import { buildWorkbuddyCatalog, resolveWorkbuddyProduct } from '../workbuddy-models.js';
+import { buildWorkbuddyCatalog, isWorkbuddyGatewayModel, resolveWorkbuddyProduct } from '../workbuddy-models.js';
 import { formatReasoningHistory, toolsToPromptText, toolNames, ToolMarkupSieve } from '../toolcall.js';
 import { creditObservation } from '../usage-periods.js';
 import { isHarnessCompaction } from '../harness-compaction.js';
@@ -340,8 +340,7 @@ function workbuddyModels() {
     void workbuddyQuery('catalog').then((remote) => {
       if (!remote.models?.length) throw new Error('Empty WorkBuddy catalogue');
       const models = buildWorkbuddyCatalog(resolveWorkbuddyProduct(cfg.packagedProduct(), remote)).models;
-      if (!models.length) throw new Error('No WorkBuddy chat models');
-      fetchedModels = models;
+      fetchedModels = models.filter(isWorkbuddyGatewayModel);
       catalogRefreshAfter = Date.now() + 8 * 60_000;
     }).catch(() => { catalogRefreshAfter = Date.now() + 30_000; });
   }

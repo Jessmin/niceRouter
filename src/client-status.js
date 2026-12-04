@@ -10,8 +10,8 @@ const found = (name) => Boolean(desktopInstall(name));
 
 export function desktopClientStatuses(enabledNames, pendingFolders) {
   const available = new Set(enabledNames);
-  const row = (name, installed, issue, { disabled = false, missingInstall = !installed, channels = [name] } = {}) => {
-    const providers = channels.filter((channel) => available.has(channel));
+  const row = (name, installed, issue, { disabled = false, missingInstall = !installed } = {}) => {
+    const providers = available.has(name) ? [name] : [];
     const folderPending = Boolean(pendingFolders?.has(name));
     const needsInstallFolder = process.platform === 'win32' && !disabled && !folderPending && missingInstall && desktopFolderCanOverride(name);
     const entry = { name, installed, providers, needsInstallFolder, folderPending };
@@ -51,7 +51,6 @@ export function desktopClientStatuses(enabledNames, pendingFolders) {
   }
 
   return [
-    row('trae', found('trae'), config.trae.token ? '' : '已识别安装。Trae 和 SOLO 的转发授权待配置，桌面登录尚无法自动接入。', { channels: ['trae', 'solo'] }),
     row('qoder', qoderExe || found('qoder'), !qoderExe || !qoderWorker
       ? '检查 Qoder CN 安装位置及 QODER_EXE、QODER_WORKER。'
       : !config.qoder.token ? qoderAuthIssue || '已接入转发。额度和签到尚未读取到本机授权，请登录 Qoder CN 后重启网关。' : '',

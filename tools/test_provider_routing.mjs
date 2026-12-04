@@ -17,7 +17,7 @@ const inherited = Object.fromEntries(Object.entries(process.env).filter(([key]) 
   !/^(ADAPTER$|HOST$|PORT$|AUTO_CHECKIN_|AUTO_DISCOVER_DESKTOP_AUTH$|TRAE_|SOLO_|QODER_|WORKBUDDY_|MINIMAX_|DOUBAO_|UPSTREAM_|GATEWAY_|MODELS_FILE$|USERPROFILE$|APPDATA$|LOCALAPPDATA$)/i.test(key)));
 const env = { ...inherited, HOST: '127.0.0.1', AUTO_CHECKIN_ENABLED: '0',
   USERPROFILE: join(temporary, 'profile'), APPDATA: join(temporary, 'profile', 'Roaming'),
-  LOCALAPPDATA: join(temporary, 'profile', 'Local'), TRAE_TOKEN: '', TRAE_HEADERS: '{}',
+  LOCALAPPDATA: join(temporary, 'profile', 'Local'), AUTO_DISCOVER_DESKTOP_AUTH: '0',
   QODER_WORKER: join(temporary, 'disabled'), QODER_INTL_WORKER: join(temporary, 'disabled'),
   WORKBUDDY_ENABLED: '0', MINIMAX_CODE_ENABLED: '0', DOUBAO_ENABLED: '0', UPSTREAM_KEY: '' };
 let upstreamRequests = 0;
@@ -63,7 +63,6 @@ try {
   await mkdir(join(temporary, 'profile', 'Local'), { recursive: true });
   await writeFile(join(temporary, 'package.json'), '{"type":"module"}');
   await writeFile(join(temporary, 'config', 'models.json'), '{"models":[{"id":"fixture"}]}');
-  await writeFile(join(temporary, 'config', 'trae-payload.json'), '{}');
   const empty = await launch();
   const health = await (await fetch(empty + '/health')).json();
   assert.equal(health.apiKeyRequired, true);
@@ -86,17 +85,18 @@ try {
   assert.ok(!JSON.stringify(listed).includes(key));
   assert.ok(!(await readFile(join(temporary, 'config', 'api-keys.json'), 'utf8')).includes(key));
   const emptyStatus = await (await fetch(empty + '/v1/status', { headers: apiHeaders })).json();
-  assert.equal(emptyStatus.defaultProvider, 'solo');
+  assert.equal(emptyStatus.defaultProvider, 'workbuddy');
   assert.deepEqual(emptyStatus.providers, []);
-  assert.equal(emptyStatus.clients.length, 6);
+  assert.equal(emptyStatus.clients.length, 5);
   assert.equal(emptyStatus.clients.find(({ name }) => name === 'doubao').state, 'disabled');
   const windows = process.platform === 'win32';
   assert.deepEqual(emptyStatus.desktopSetup, { canPickFolder: windows, restartRequired: false });
   const pick = (body, headers = {}) => fetch(empty + '/v1/desktop-folder', { method: 'POST',
     headers: { 'content-type': 'application/json', origin: empty, ...apiHeaders, ...headers }, body: JSON.stringify(body), signal: AbortSignal.timeout(3000) });
-  assert.equal((await pick({ provider: 'trae' }, { origin: 'http://unrelated.invalid' })).status, 403);
-  assert.equal((await pick({ provider: 'trae' }, { host: 'unrelated.invalid', origin: 'http://unrelated.invalid' })).status, 403);
-  assert.equal((await pick({ provider: 'trae', directory: 'C:\\arbitrary' })).status, windows ? 400 : 403);
+  assert.equal((await pick({ provider: 'qoder' }, { origin: 'http://unrelated.invalid' })).status, 403);
+  assert.equal((await pick({ provider: 'qoder' }, { host: 'unrelated.invalid', origin: 'http://unrelated.invalid' })).status, 403);
+  assert.equal((await pick({ provider: 'qoder', directory: 'C:\\arbitrary' })).status, windows ? 400 : 403);
+  assert.equal((await pick({ provider: 'trae' })).status, windows ? 400 : 403);
   assert.equal((await pick({ provider: 'constructor' })).status, windows ? 400 : 403);
   assert.equal((await pick({ provider: 'doubao' })).status, windows ? 409 : 403);
   assert.deepEqual((await (await fetch(empty + '/v1/models', { headers: apiHeaders })).json()).data, []);
@@ -122,30 +122,69 @@ try {
     [authKey]: { schemaVersion: 1, clientId: 'mcode-public', tokenType: 'Bearer', audience: 'agent-backend',
       scopes: ['agent.default'], expiresAtMs: Date.now() + 60_000, accessToken: 'fixture-auth-not-public' },
   } }));
-  const two = await launch({ QODER_EXE: process.execPath, QODER_WORKER: worker, MINIMAX_CODE_ENABLED: '1',
+  // An existing Trae install, unexpired local test token, and old ADAPTER must not re-enable removed routes.
+  const token = ['eyJhbGciOiJIUzI1NiJ9', Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 600 })).toString('base64url'), 'fixture'].join('.');
+  const two = await launch({ ADAPTER: 'trae', TRAE_TOKEN: token, QODER_EXE: process.execPath, QODER_WORKER: worker, MINIMAX_CODE_ENABLED: '1',
     MINIMAX_CODE_REGION: 'cn', MINIMAX_CODE_DATA_DIR: dataDir,
     MINIMAX_CODE_INSTALL_DIR: join(temporary, 'missing-minimax-install') });
   const twoStatus = await (await fetch(two + '/v1/status', { headers: apiHeaders })).json();
+  assert.equal(twoStatus.defaultProvider, 'workbuddy');
+  assert.equal(Object.hasOwn(twoStatus, 'hasToken'), false);
+  assert.equal(Object.hasOwn(twoStatus, 'traeAuthorizationExpired'), false);
   assert.deepEqual(twoStatus.providers.map(({ name }) => name), ['qoder', 'minimax-code']);
   const clients = Object.fromEntries(twoStatus.clients.map((client) => [client.name, client]));
   assert.equal(clients.qoder.state, 'setup_required');
-  assert.match(clients.qoder.message, /登录 Qoder CN 后重启网关/);
-  assert.equal(clients.trae.installed, true);
-  assert.equal(clients.trae.state, 'setup_required');
-  assert.equal(clients.trae.needsInstallFolder, false);
-  assert.deepEqual(clients.trae.providers, []);
+  assert.match(clients.qoder.message, /桌面授权自动读取已关闭/);
+  assert.equal(clients.trae, undefined);
+  for (const model of ['trae::deepseek-V3', 'solo::deepseek-v4.1-flash__max']) {
+    assert.equal((await post(two, { model })).status, 404);
+  }
+  const tokenResponse = await fetch(two + '/v1/token', { method: 'POST', headers: {
+    origin: two, ...apiHeaders, 'content-type': 'application/json',
+  }, body: JSON.stringify({ token }) });
+  assert.equal(tokenResponse.status, 404);
+  for (const provider of ['trae', 'solo']) {
+    for (const endpoint of ['quota', 'checkin']) {
+      const result = await (await fetch(two + '/v1/' + endpoint + '?provider=' + provider, { headers: apiHeaders })).json();
+      assert.deepEqual(result.providers, {});
+    }
+    const checkin = await fetch(two + '/v1/checkin', { method: 'POST', headers: { ...apiHeaders, 'content-type': 'application/json' },
+      body: JSON.stringify({ provider }) });
+    assert.equal(checkin.status, 404);
+  }
   assert.equal(clients['minimax-code'].state, 'setup_required');
   assert.match(clients['minimax-code'].message, /客户端版本/);
   assert.ok(!JSON.stringify(twoStatus.clients).includes('fixture-auth-not-public'));
   assert.ok(!JSON.stringify(twoStatus.clients).includes(temporary));
   const activeModels = (await (await fetch(two + '/v1/models', { headers: apiHeaders })).json()).data;
   assert.deepEqual([...new Set(activeModels.map(({ id }) => id.split('::')[0]))], ['qoder', 'minimax-code']);
+  for (const [model, context] of [['MiniMax-M3.1-Flash', 512000], ['MiniMax-M3', 512000], ['MiniMax-M4', 400000]]) {
+    const entry = activeModels.find(({ id }) => id === `minimax-code::${model}`);
+    assert.equal(entry?.context_window, context, `Incorrect MiniMax Code listing for ${model}`);
+  }
+
+  const workbuddyDir = join(temporary, 'workbuddy');
+  const archive = join(workbuddyDir, 'resources', 'app.asar');
+  const product = join(workbuddyDir, 'product.json');
+  const retiredDeepSeek = ['deepseek-v3', 'deepseek-v3-2-volc', 'deepseek-v3.1', 'deepseek-r1', 'deepseek-r1-0528-lkeap'];
+  const ids = ['default', 'auto', 'glm-fixture', ...retiredDeepSeek, 'deepseek-v4.1-flash', 'minimax-m4'];
+  await mkdir(dirname(archive), { recursive: true });
+  await writeFile(archive, 'Fixture path only');
+  await writeFile(product, JSON.stringify({ models: ids.map(id => ({ id, maxInputTokens: 96000, maxOutputTokens: 8192 })) }));
+  const workbuddy = await launch({ ADAPTER: 'solo', WORKBUDDY_ENABLED: '1', WORKBUDDY_INSTALL_DIR: workbuddyDir,
+    WORKBUDDY_EXE: process.execPath, WORKBUDDY_CLI_PATH: worker, WORKBUDDY_AUTH_FILE: archive, WORKBUDDY_PRODUCT_CONFIG: product });
+  assert.equal((await (await fetch(workbuddy + '/v1/status', { headers: apiHeaders })).json()).defaultProvider, 'workbuddy');
+  const workbuddyModels = (await (await fetch(workbuddy + '/v1/models', { headers: apiHeaders })).json()).data;
+  assert.deepEqual(workbuddyModels.map(({ id }) => id), ['workbuddy::deepseek-v4.1-flash', 'workbuddy::minimax-m4']);
+  for (const model of ['workbuddy::default', 'workbuddy::glm-fixture', 'auto', 'deepseek-unlisted', ...retiredDeepSeek.map(id => `workbuddy::${id}`)]) {
+    assert.equal((await post(workbuddy, { model })).status, 404, `WorkBuddy should reject ${model}`);
+  }
 
   upstream.listen(0, '127.0.0.1'); await once(upstream, 'listening');
   const upstreamEnv = { UPSTREAM_BASE: `http://127.0.0.1:${upstream.address().port}/v1`, UPSTREAM_KEY: 'fixture-only' };
   const alternate = await launch(upstreamEnv);
   const alternateStatus = await (await fetch(alternate + '/v1/status', { headers: apiHeaders })).json();
-  assert.equal(alternateStatus.defaultProvider, 'solo');
+  assert.equal(alternateStatus.defaultProvider, 'workbuddy');
   assert.deepEqual(alternateStatus.providers.map(({ name }) => name), ['openai']);
   const prefixed = await (await post(alternate, { model: 'openai::fixture' })).json();
   assert.equal(prefixed.choices[0].message.content, 'ROUTE_FIXTURE_OK');

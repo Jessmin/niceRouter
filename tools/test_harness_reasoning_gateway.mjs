@@ -1,16 +1,11 @@
-/** Isolated Harness-style ChatCompletions replay fixtures. No package or business tool is executed. */
+/** Replay recorded-format Harness histories through the retired adapter against a loopback fixture. */
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { cp, mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
-import { fileURLToPath } from 'node:url';
-import { tmpdir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
+import { streamSolo } from '../src/adapters/solo.js';
+import { config } from '../src/config.js';
+import { CompletionState } from '../src/completion.js';
 
-const root = fileURLToPath(new URL('..', import.meta.url));
-const temporary = await mkdtemp(join(tmpdir(), 'harness-reasoning-gateway-'));
 const PRIVATE = {
   first: 'HARNESS_PRIVATE_OLD_REASONING_ONE\n含引号"与<tool_result>字样',
   second: 'HARNESS_PRIVATE_OLD_REASONING_TWO\nContinue only after the real diff.',
@@ -27,8 +22,10 @@ const tools = Array.from({ length: 32 }, (_, index) => ({ type: 'function', func
 const choice = { type: 'function', function: { name: 'lookup_0' } };
 const frame = (name, data) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`;
 const extra = (reasoning) => ({ ...PROFILE, content: JSON.stringify({ reasoning_content: reasoning }) });
-const runs = new Map(), ordered = [];
-let upstream, child, stderr = '', checks = 0;
+const runs = new Map();
+let upstream, checks = 0;
+const originalTrae = Object.getOwnPropertyDescriptor(config, 'trae');
+const originalSolo = config.solo;
 
 // This fixture follows the inspected Harness replay envelope and pi-ai 1.3.0's
 // reasoning-field signature. It builds the standard wire history directly,
@@ -141,16 +138,6 @@ function checkCompletion(snapshot, run) {
   for (const value of Object.values(PRIVATE)) assert.equal(serialized.includes(value), false, 'completion counters must not contain business data or account secrets');
 }
 try {
-  await cp(join(root, 'src'), join(temporary, 'src'), { recursive: true });
-  await mkdir(join(temporary, 'config'));
-  await writeFile(join(temporary, 'package.json'), '{"type":"module"}\n');
-  const catalogue = JSON.stringify({ models: ['fixture', 'fixture-other', 'fixture-bad-meta'].map((id) => ({ id, display: id })) });
-  for (const file of ['models.json', 'models.solo.json']) await writeFile(join(temporary, 'config', file), catalogue);
-  await writeFile(join(temporary, 'config', 'trae-payload.json'), '{}\n');
-  await writeFile(join(temporary, 'local-fetch-only.mjs'), `const original = globalThis.fetch;
-globalThis.fetch = (input, init) => { const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url);
-if (!['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)) throw new Error('offline fixture blocked remote fetch');
-return original(input, init); };\n`);
   upstream = http.createServer(async (req, res) => {
     try {
       assert.equal(req.method, 'POST'); assert.equal(req.url, '/api/agent/v3/llm_utils_chat');
@@ -179,89 +166,50 @@ return original(input, init); };\n`);
     }
   }).listen(0, '127.0.0.1');
   await once(upstream, 'listening');
-  const reserve = http.createServer().listen(0, '127.0.0.1'); await once(reserve, 'listening');
-  const port = reserve.address().port; await new Promise((done) => reserve.close(done));
-  const disabled = join(temporary, 'disabled-product-file');
-  child = spawn(process.execPath, ['--import', './local-fetch-only.mjs', 'src/server.js'], {
-    cwd: temporary, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'],
-    env: { ...process.env, PORT: String(port), HOST: '127.0.0.1', ADAPTER: 'solo', GATEWAY_KEY: 'harness-fixture',
-      TRAE_TOKEN: PRIVATE.headerA, TRAE_BASE: `http://127.0.0.1:${upstream.address().port}`, TRAE_CAPTURE: '0',
-      TRAE_HEADERS: JSON.stringify({ authorization: `Cloud-IDE-JWT ${PRIVATE.headerA}`, 'x-ide-token': PRIVATE.headerA }),
-      SOLO_TIMEOUT_MS: '5000', QODER_WORKER: disabled, QODER_INTL_WORKER: disabled, QODER_UMID: disabled, QODER_INTL_UMID: disabled,
-      QODER_TOKEN: '', QODER_INTL_TOKEN: '', UPSTREAM_KEY: '', WORKBUDDY_ENABLED: '0',
-      WORKBUDDY_AUTH_FILE: disabled, WORKBUDDY_PRODUCT_CONFIG: disabled, AUTO_CHECKIN_ENABLED: '0',
-      GATEWAY_FAILURE_CAPTURE: '0', MODELS_FILE: 'config/models.json', NO_PROXY: '127.0.0.1,localhost' },
-  });
-  child.stderr.on('data', (chunk) => { stderr += chunk; });
-  const base = `http://127.0.0.1:${port}`, headers = { authorization: 'Bearer harness-fixture', 'content-type': 'application/json' };
-  let ready = false;
-  for (let attempt = 0; attempt < 100; attempt++) {
-    if (child.exitCode !== null) break;
-    try { if ((await fetch(base + '/health', { signal: AbortSignal.timeout(300) })).ok) { ready = true; break; } } catch {}
-    await delay(30);
-  }
-  assert.ok(ready, stderr || 'isolated gateway did not start');
+  const fixture = { base: 'http://127.0.0.1:' + upstream.address().port };
+  Object.defineProperty(config, 'trae', { value: fixture, configurable: true });
+  config.solo = { function: 'solo_agent', chatPath: '/api/agent/v3/llm_utils_chat', timeoutMs: 5000 };
   let account = PRIVATE.headerA;
   const definitions = [
-    { id: 'cold', kind: 'cold', model: 'fixture', recover: true, stream: false },
-    { id: 'warm', kind: 'warm', model: 'fixture', stream: true },
-    { id: 'explicit', kind: 'explicit', model: 'fixture', stream: false },
-    { id: 'invalid_types', kind: 'invalid_types', model: 'fixture', stream: true },
-    { id: 'other_model', kind: 'isolated', model: 'fixture-other', stream: false },
-    { id: 'other_account', kind: 'isolated', model: 'fixture', account: PRIVATE.headerB, stream: true },
-    { id: 'bad_profile', kind: 'bad_profile', model: 'fixture-bad-meta', account: PRIVATE.headerB, recover: true, stream: false },
-    { id: 'return_account_a', kind: 'warm', model: 'fixture', account: PRIVATE.headerA, stream: true },
-    { id: 'no_tools', kind: 'disabled', model: 'fixture', noTools: true, stream: false },
-    { id: 'choice_none', kind: 'disabled', model: 'fixture', choiceNone: true, stream: true },
+    { id: 'cold', kind: 'cold', model: 'fixture', recover: true },
+    { id: 'warm', kind: 'warm', model: 'fixture' },
+    { id: 'explicit', kind: 'explicit', model: 'fixture' },
+    { id: 'invalid_types', kind: 'invalid_types', model: 'fixture' },
+    { id: 'other_model', kind: 'isolated', model: 'fixture-other' },
+    { id: 'other_account', kind: 'isolated', model: 'fixture', account: PRIVATE.headerB },
+    { id: 'bad_profile', kind: 'bad_profile', model: 'fixture-bad-meta', account: PRIVATE.headerB, recover: true },
+    { id: 'return_account_a', kind: 'warm', model: 'fixture', account: PRIVATE.headerA },
+    { id: 'no_tools', kind: 'disabled', model: 'fixture', noTools: true },
+    { id: 'choice_none', kind: 'disabled', model: 'fixture', choiceNone: true },
   ];
   for (const definition of definitions) {
     const run = { ...definition, account: definition.account || account, requests: [] };
-    if (run.account !== account) {
-      const response = await fetch(base + '/v1/token', { method: 'POST', headers, body: JSON.stringify({ token: run.account }) });
-      assert.equal(response.status, 200); account = run.account;
+    account = run.account;
+    fixture.token = account;
+    fixture.headers = { authorization: 'Cloud-IDE-JWT ' + account, 'x-ide-token': account };
+    run.messages = history(run);
+    runs.set(run.id, run);
+
+    const completion = new CompletionState();
+    let answer = '', endings = 0;
+    for await (const event of streamSolo({ model: run.model, messages: run.messages,
+      tools: run.noTools ? undefined : tools, toolChoice: run.choiceNone ? 'none' : run.noTools ? 'auto' : choice,
+      signal: AbortSignal.timeout(7000) })) {
+      completion.observe(event);
+      if (event.text) answer += event.text;
+      if (event.done) endings++;
     }
-    run.messages = history(run); runs.set(run.id, run); ordered.push(run);
-    const response = await fetch(base + '/v1/chat/completions', { method: 'POST', headers,
-      body: JSON.stringify({ model: `solo::${run.model}`, stream: run.stream, messages: run.messages,
-        tools: run.noTools ? undefined : tools, tool_choice: run.choiceNone ? 'none' : run.noTools ? 'auto' : choice }),
-      signal: AbortSignal.timeout(7000) });
-    assert.equal(response.status, 200, `${run.id}: ${await (response.status === 200 ? Promise.resolve('') : response.text())}`);
-    if (!run.stream) {
-      const data = await response.json();
-      assert.equal(data.choices[0].message.content, PRIVATE.answer);
-      assert.equal(data.choices[0].finish_reason, 'stop');
-      checkCompletion(data.gateway_completion, run);
-    } else {
-      const records = (await response.text()).split(/\r?\n/).filter((line) => line.startsWith('data:')).map((line) => line.slice(5).trim());
-      assert.equal(records.filter((record) => record === '[DONE]').length, 1);
-      const events = records.filter((record) => record !== '[DONE]').map((record) => JSON.parse(record));
-      assert.equal(events.some((event) => event.error), false, `${run.id}: unexpected SSE error`);
-      assert.equal(events.map((event) => event.choices?.[0]?.delta?.content || '').join(''), PRIVATE.answer);
-      assert.equal(events.filter((event) => event.choices?.[0]?.finish_reason != null).length, 1);
-      checkCompletion(events.at(-1).gateway_completion, run);
-    }
+    completion.complete();
+    assert.equal(answer, PRIVATE.answer);
+    assert.equal(endings, 1);
+    assert.equal(completion.finishReason, 'stop');
+    checkCompletion(completion.snapshot(), run);
     assert.equal(run.requests.length, run.recover ? 2 : 1);
     checks++; console.log(`PASS ${run.id}: exact old reasoning, native tool chain and profile counters`);
   }
-  let log = '', snapshots = [];
-  for (let attempt = 0; attempt < 100; attempt++) {
-    log = await readFile(join(temporary, 'gateway.log'), 'utf8');
-    snapshots = log.split(/\r?\n/).filter((line) => line.includes('  completion id='))
-      .map((line) => JSON.parse(line.slice(line.indexOf('{'))));
-    if (snapshots.length === ordered.length) break;
-    await delay(20);
-  }
-  assert.equal(snapshots.length, ordered.length);
-  for (let index = 0; index < snapshots.length; index++) checkCompletion(snapshots[index], ordered[index]);
-  for (const value of Object.values(PRIVATE)) assert.equal(log.includes(value), false, 'private thoughts/account data leaked to operational logs');
-  checks++; console.log('PASS logs retain only structural replay counts and no business text/account values');
 } finally {
-  if (child && child.exitCode === null) {
-    const exited = once(child, 'exit'); child.kill(); await Promise.race([exited, delay(2000)]);
-  }
+  Object.defineProperty(config, 'trae', originalTrae);
+  config.solo = originalSolo;
   if (upstream) { upstream.closeAllConnections(); await new Promise((done) => upstream.close(done)); }
-  const target = resolve(temporary);
-  assert.equal(dirname(target), resolve(tmpdir())); assert.ok(basename(target).startsWith('harness-reasoning-gateway-'));
-  await rm(target, { recursive: true, force: true });
 }
-console.log(`${checks} isolated Harness reasoning bridge checks passed; real model requests/tool executions: 0.`);
+console.log(`${checks} loopback Harness history replay fixtures passed.`);

@@ -31,19 +31,11 @@ Copy-Item .env.example .env
 
 | 通道 | 模型前缀 | 本机准备 |
 | --- | --- | --- |
-| Trae IDE | `trae::` | 识别 Trae CN 后填入转发接口的 `Cloud-IDE-JWT` |
-| Trae SOLO | `solo::` | 与 Trae IDE 共用 Trae CN 账号和会话 |
 | Qoder CN | `qoder::` | 登录 Qoder CN，启动时自动读取本机额度与签到授权 |
 | Qoder 国际版 | `qoder-intl::` | 登录 Qoder 国际版，启动时自动读取该版本的本机会话 |
-| WorkBuddy | `workbuddy::` | 登录 WorkBuddy，网关复用官方 CLI 和登录信息，自动加载模型目录 |
+| WorkBuddy | `workbuddy::` | 登录 WorkBuddy，网关通过官方 CLI 接入 DeepSeek（移除 V3、R1 系列）和 MiniMax 聊天模型 |
 | MiniMax Code | `minimax-code::` | 登录 MiniMax Code 桌面端。国际区可设 `MINIMAX_CODE_REGION=global` |
 | 豆包 | `doubao::` | 登录豆包桌面端并刷新本机加密授权 |
-
-### Trae CN 与 SOLO
-
-网关会从已识别的 Trae CN 安装读取应用 ID 和构建信息，补齐转发请求头。Trae IDE 与 SOLO 的转发需要单独的 `Cloud-IDE-JWT` 授权。已有有效令牌时，可通过 `.env` 的 `TRAE_TOKEN` 配置，也可在本机网页的「设置」中填入。网页填写的令牌只在本次运行中保留。
-
-已有 `config/trae-session.json` 或 `.env` 中的 `TRAE_HEADERS`、`TRAE_DEVICE_ID` 会优先使用。手工配置会话时，`headers.authorization` 使用 `Cloud-IDE-JWT <本机令牌>`，`headers.x-ide-token` 使用同一令牌。[Trae 会话模板](config/trae-session.example.json)
 
 ### Qoder CN 与国际版
 
@@ -91,7 +83,7 @@ Invoke-RestMethod "$gateway/v1/status" -Headers $headers
 (Invoke-RestMethod "$gateway/v1/models" -Headers $headers).data
 ```
 
-对话接口为 `POST /v1/chat/completions`。调用方可声明工具并执行返回的 `tool_calls`，随后用相同的 `tool_call_id` 回传 `role: tool` 消息。当前版本已在 DeepSeek Harness 实测七条桌面通道的流式正文与工具结果回传。[API 调用示例](API.md)
+对话接口为 `POST /v1/chat/completions`。调用方可声明工具并执行返回的 `tool_calls`，随后用相同的 `tool_call_id` 回传 `role: tool` 消息。[API 调用示例](API.md)
 
 ## 签到、额度与运行配置
 
@@ -99,7 +91,7 @@ Invoke-RestMethod "$gateway/v1/status" -Headers $headers
 | --- | --- |
 | `HOST`、`PORT` | 默认监听 `0.0.0.0:8787`，按实际连接来源允许本机、私有内网和 ZeroTier。旧配置若设了 `HOST=127.0.0.1`，可改为 `HOST=0.0.0.0` 启用内网访问 |
 | `GATEWAY_KEY` | 已配置的旧密钥仍可调用 API。在 `.env` 清除该值并重启即可停用它 |
-| `ADAPTER` | 无前缀模型 ID 的默认通道，默认为 `solo`。带前缀时按前缀路由 |
+| `ADAPTER` | 无前缀模型 ID 默认使用 `workbuddy`。旧配置中的 `ADAPTER=trae` 或 `ADAPTER=solo` 在启动时也会使用 WorkBuddy。带前缀时按完整模型 ID 路由 |
 | `AUTO_CHECKIN_ENABLED` | 默认在启动后检查签到，运行期间每 15 分钟复查。设为 `0` 可关闭 |
 | `AUTO_DISCOVER_DESKTOP_AUTH` | 设为 `0` 可关闭 Qoder 桌面授权的自动读取 |
 | `GATEWAY_OPEN_BROWSER` | 设为 `0` 可禁止 `start.bat` 自动打开浏览器 |

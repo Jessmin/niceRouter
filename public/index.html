@@ -234,7 +234,7 @@ dialog::backdrop{background:rgba(0,0,0,.35)}
 .fieldset .hint{font-size:11.5px;color:var(--muted);line-height:1.55}
 #clientSetupField[hidden]{display:none}
 #clientSetupTitle,#apiKeyManagerTitle{margin:0;font-size:12.5px;font-weight:500}
-#apiKeyManager[hidden],#issuedApiKey[hidden],#traeTokenField[hidden],#lanField[hidden]{display:none}
+#apiKeyManager[hidden],#issuedApiKey[hidden],#lanField[hidden]{display:none}
 #apiKeyList{display:grid;gap:6px;margin:0;padding:0;list-style:none}
 .api-key-row{display:flex;align-items:center;gap:8px;justify-content:space-between;padding:6px 8px;border:1px solid var(--border);border-radius:8px;font-size:12px}
 .api-key-info{display:flex;flex-direction:column;gap:2px;min-width:0;overflow-wrap:anywhere}
@@ -303,8 +303,6 @@ dialog::backdrop{background:rgba(0,0,0,.35)}
 .qcheck.wait{color:var(--accent)}
 .qcheck.error{color:var(--danger)}
 .qcheck-detail{display:block;color:var(--muted);overflow-wrap:anywhere}
-.qnote{font-size:10.5px;color:var(--muted);line-height:1.5;margin-top:8px}
-.qshared{font-size:10px;color:var(--accent);background:var(--accent-soft);padding:2px 6px;border-radius:5px;white-space:nowrap}
 .qnotice{font-size:11.5px;color:var(--muted);line-height:1.6;padding:8px 2px}
 #quotaBtn,#closeQuotaPanel,.quota-shade{display:none}
 @media (max-width:1180px) and (min-width:1061px){
@@ -447,11 +445,6 @@ dialog::backdrop{background:rgba(0,0,0,.35)}
       <label>局域网访问</label>
       <div id="lanBox"></div>
     </div>
-    <div class="fieldset" id="traeTokenField">
-      <label for="tokenIn">Trae CN / SOLO 授权</label>
-      <input type="password" id="tokenIn" placeholder="Cloud-IDE-JWT 令牌">
-      <div class="hint">已识别的 Trae CN 安装会提供应用信息。此处填写的令牌只在本次运行中保留。</div>
-    </div>
     <section class="fieldset" id="clientSetupField" aria-labelledby="clientSetupTitle" hidden>
       <h4 id="clientSetupTitle" tabindex="-1">客户端接入状态</h4>
       <ul id="clientSetupList"></ul>
@@ -480,7 +473,7 @@ dialog::backdrop{background:rgba(0,0,0,.35)}
         </select>
       </div>
     </div>
-    <div class="savemsg" id="saveMsg"></div>
+    <div class="savemsg" id="saveMsg" role="status"></div>
   </div>
   <div class="dlg-foot">
     <button class="btn ghost" id="cancelDlg">取消</button>
@@ -566,7 +559,6 @@ const state = {
   health: null,
   settings: {
     key: '',
-    token: '',
     system: '',
     temp: 1,
     theme: 'auto',
@@ -747,7 +739,7 @@ async function api(path, opts = {}) {
 }
 
 const RIGHT_ADDR = 'http://127.0.0.1:8787';
-const UI_VERSION = 'v28';
+const UI_VERSION = 'v30';
 let retryTimer = 0;
 let pendingModelList = null;
 let keySettingsPrompted = false;
@@ -788,7 +780,6 @@ async function refreshStatus() {
   try {
     const s = await api('/v1/status', { cache: 'no-store' });
     const models = Array.isArray(s.models) ? s.models : [];
-    state.adapter = s.adapter;
     state.health = { lan: s.lan || [], host: s.host, apiKeyRequired: s.apiKeyRequired || s.gatewayKeyRequired, canManageApiKeys: s.canManageApiKeys };
     apiKeyRejected = false;
     keySettingsPrompted = false;
@@ -805,10 +796,9 @@ async function refreshStatus() {
     const defaultAvailable = models.some((model) => (model.provider || providerOf(model.id)) === (s.defaultProvider || s.adapter));
     dot.className = 'dot ' + (defaultAvailable ? 'on' : 'off');
     const LABEL = {
-      trae: s.hasToken ? '上游 token 已就绪' : '缺少上游 token',
+      workbuddy: 'WorkBuddy 官方 CLI 已就绪',
       qoder: 'Qoder 官方 CLI 已就绪',
       doubao: '豆包桌面授权已就绪',
-      solo: s.hasToken ? 'solo 通道就绪' : '缺少上游 token',
       openai: s.hasUpstreamKey ? '上游 API 就绪' : '缺少上游密钥',
     };
     $('#statusLabel').textContent = defaultAvailable ? LABEL[s.adapter] || `${s.adapter} 通道就绪` : '默认通道未启用';
@@ -855,7 +845,7 @@ async function refreshStatus() {
         '当前打开的是 <code>' + esc(location.protocol === 'file:' ? location.href.slice(0, 60) : location.host) +
         '</code>，它没有后端接口。请改用 <code>' + RIGHT_ADDR + '</code> 打开。';
     } else {
-      detail = '服务进程可能已停止。在 trae-gateway 目录双击 <code>start.bat</code> 启动，然后点右边「重试」。';
+      detail = '服务进程可能已停止。在网关目录双击 <code>start.bat</code> 启动，然后点右边「重试」。';
     }
     showBanner(true, detail);
     if (apiKeyRejected) clearTimeout(retryTimer);
@@ -864,7 +854,8 @@ async function refreshStatus() {
   }
 }
 
-const CLIENT_LABEL = { trae: 'Trae CN / SOLO', qoder: 'Qoder CN', 'qoder-intl': 'Qoder 国际版', workbuddy: 'WorkBuddy', 'minimax-code': 'MiniMax Code', doubao: '豆包' };
+const CLIENT_LABEL = { qoder: 'Qoder CN', 'qoder-intl': 'Qoder 国际版', workbuddy: 'WorkBuddy', 'minimax-code': 'MiniMax Code', doubao: '豆包' };
+const PROVIDER_LABEL = { ...CLIENT_LABEL, openai: '上游 API' };
 const CLIENT_STATE_LABEL = { enabled: '已接入', setup_required: '待配置', not_detected: '未检测到', disabled: '已停用' };
 const promptedClients = new Set();
 const dismissedClients = new Set();
@@ -1026,11 +1017,10 @@ function renderModels() {
   const sel = $('#modelSel');
   // 优先用服务端下发的 provider（通道）分组；旧数据没有 provider 字段时退回正则猜测
   const groupOf = (m) => m.provider || providerOf(m.id);
-  const GROUP_LABEL = { qoder: 'Qoder CN', 'qoder-intl': 'Qoder 国际版', workbuddy: 'WorkBuddy', 'minimax-code': 'MiniMax Code', doubao: '豆包', solo: 'SOLO（可能排队）', trae: 'TRAE 基础', openai: '上游 API' };
   const filter = $('#providerSel');
   const previous = filter.value;
   const providers = [...new Set(state.models.map(groupOf))];
-  filter.replaceChildren(new Option('全部通道', ''), ...providers.map((p) => new Option(GROUP_LABEL[p] || p, p)));
+  filter.replaceChildren(new Option('全部通道', ''), ...providers.map((p) => new Option(PROVIDER_LABEL[p] || p, p)));
   filter.value = providers.includes(previous) ? previous : '';
   const visible = state.models.filter((m) => !filter.value || groupOf(m) === filter.value);
   if (visible.length && !visible.some((m) => m.id === state.model)) {
@@ -1046,7 +1036,7 @@ function renderModels() {
   sel.innerHTML = '';
   for (const [p, list] of groups) {
     const og = document.createElement('optgroup');
-    og.label = GROUP_LABEL[p] || p;
+    og.label = PROVIDER_LABEL[p] || p;
     for (const m of list) {
       const o = document.createElement('option');
       o.value = m.id;
@@ -1486,7 +1476,6 @@ function renderApiKeyAccess() {
   const section = $('#apiKeyManager');
   const wasHidden = section.hidden;
   section.hidden = state.health?.canManageApiKeys !== true;
-  $('#traeTokenField').hidden = state.health?.canManageApiKeys === false;
   if (wasHidden && !section.hidden && $('#dlg').open) loadApiKeys();
 }
 
@@ -1610,13 +1599,10 @@ function clearIssuedApiKey() {
 
 /* ---------------- 积分 / 签到 ---------------- */
 
-const PROVIDER_LABEL = { qoder: 'Qoder CN', 'qoder-intl': 'Qoder 国际版', workbuddy: 'WorkBuddy', 'minimax-code': 'MiniMax Code', doubao: '豆包', solo: 'Trae SOLO', trae: 'Trae CN', openai: '上游 API' };
 const PROVIDER_USAGE_URL = {
   qoder: 'https://qoder.com.cn/account/usage',
   'qoder-intl': 'https://qoder.com/account/usage',
   workbuddy: 'https://www.workbuddy.cn/profile/plans-usage',
-  trae: 'https://www.trae.cn/dashboard',
-  solo: 'https://www.trae.cn/dashboard',
 };
 const USAGE_START_FORMAT = new Intl.DateTimeFormat('zh-CN', {
   timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
@@ -1672,12 +1658,9 @@ function autoCheckinStatus(name, ci, automation) {
   const unavailable = ci?.supported === false || ci?.enabled === false || ci?.active === false;
   if (unavailable) return { text: '无活动', detail: ci.reason || '当前账号没有进行中的签到活动', kind: '' };
   if (ci?.done === true) return { text: automation.enabled ? '已自动签到' : '今日已签到', detail: ci.today?.title || '', kind: 'ok' };
-  if (ci?.error || run.lastError) {
-    const error = ci?.error || run.lastError;
+  const error = ci?.error || run.lastError;
+  if (error) {
     const detail = error.message || String(error);
-    if ((name === 'trae' || name === 'solo') && /\bTrae\s+1001\b/i.test(detail)) {
-      return { text: 'Trae 授权失效', note: '请更新网关使用的 Trae 授权（1001）。', detail, kind: 'error' };
-    }
     if (name === 'workbuddy' && /asar.*integrity|integrity check failed.*asar/i.test(detail)) {
       return { text: 'WorkBuddy 安装文件校验失败', note: '请用官方安装包修复 WorkBuddy 后再试。', detail, kind: 'error' };
     }
@@ -1696,10 +1679,10 @@ function autoCheckinStatus(name, ci, automation) {
   return { text: ci ? '无活动' : '等待自动检查', detail: '', kind: '' };
 }
 
-function quotaCard(name, q, ci, automation, shared = false) {
-  const title = shared ? 'Trae / SOLO' : PROVIDER_LABEL[name] || name;
+function quotaCard(name, q, ci, automation) {
+  const title = PROVIDER_LABEL[name] || name;
   const check = autoCheckinStatus(name, ci || q?.checkin, automation);
-  const heading = `<div class="qhead"><strong>${esc(title)}</strong>${shared ? '<span class="qshared">共享额度</span>' : `<span class="qplan" title="${esc(q?.plan || q?.planTier || '')}">${esc(q?.plan || q?.planTier || '')}</span>`}</div>`;
+  const heading = `<div class="qhead"><strong>${esc(title)}</strong><span class="qplan" title="${esc(q?.plan || q?.planTier || '')}">${esc(q?.plan || q?.planTier || '')}</span></div>`;
   const checkHtml = `<div class="qcheck ${check.kind}" title="${esc(check.detail)}"><div><span>${esc(check.text)}${check.detail && check.kind === 'wait' ? ` · ${esc(check.detail)}` : ''}</span>${check.note ? `<small class="qcheck-detail">${esc(check.note)}</small>` : ''}</div></div>`;
   const { today, month, since, method } = q?.usagePeriods ?? {};
   const hasToday = Number.isFinite(today);
@@ -1734,13 +1717,12 @@ function quotaCard(name, q, ci, automation, shared = false) {
     ${total != null || used != null ? `<div class="qmeta"><span>已用 ${fmtNum(used)} / ${fmtNum(total)}</span>${pct != null ? `<span>${pct}%</span>` : ''}</div>` : ''}
     ${pct != null ? `<div class="qbar" role="progressbar" aria-label="${esc(title)}已用额度" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><i style="width:${pct}%"></i></div>` : ''}
     ${periodHtml}
-    ${q.fastRequests != null ? `<div class="qrow" style="margin-top:8px"><span>快速请求</span><b>${fmtNum(q.fastRequests)}</b></div>` : ''}
-    ${shared ? '<div class="qnote">TRAE 与 SOLO 使用同一账号，额度只计一份。</div>' : ''}
     ${checkHtml}
   </section>`;
 }
 
 let quotaLoading = false;
+let quotaRefreshPending = false;
 async function loadQuota(force = false) {
   if (state.health?.apiKeyRequired && (!state.settings.key || apiKeyRejected)) {
     $('#quotaBody').innerHTML = '<div class="qnotice">填写有效的 API 密钥后可查看账户额度。</div>';
@@ -1748,7 +1730,10 @@ async function loadQuota(force = false) {
     $('#quotaUpdated').textContent = '需要 API 密钥';
     return;
   }
-  if (quotaLoading) return;
+  if (quotaLoading) {
+    quotaRefreshPending ||= force;
+    return;
+  }
   quotaLoading = true;
   const body = $('#quotaBody');
   const refresh = $('#refreshQuota');
@@ -1768,14 +1753,11 @@ async function loadQuota(force = false) {
     const automation = checkins.automation || d.automation || {};
     automationSummary(automation);
     const providers = d.providers || {};
-    const order = ['qoder', 'qoder-intl', 'workbuddy', 'minimax-code', 'doubao', 'trae', 'solo', 'openai'];
+    const order = Object.keys(PROVIDER_LABEL);
     const keys = Object.keys(providers).sort((a, b) => (order.indexOf(a) < 0 ? 99 : order.indexOf(a)) - (order.indexOf(b) < 0 ? 99 : order.indexOf(b)));
-    const shared = Object.hasOwn(providers, 'solo') && Object.hasOwn(providers, 'trae');
     state.quota = d;
-    body.innerHTML = keys.filter((k) => !(shared && k === 'solo')).map((k) => {
-      const q = shared && k === 'trae' && (!providers.trae || providers.trae.error) ? providers.solo : providers[k];
-      return quotaCard(k, q, checks[k] || (k === 'trae' ? checks.solo : null), automation, shared && k === 'trae');
-    }).join('') || '<div class="qnotice">暂无已启用通道</div>';
+    body.innerHTML = keys.map((name) => quotaCard(name, providers[name], checks[name], automation)).join('')
+      || '<div class="qnotice">暂无已启用通道</div>';
     $('#quotaUpdated').textContent = `更新于 ${new Date(d.fetchedAt || Date.now()).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`;
   } catch (e) {
     if (!state.quota) body.innerHTML = '<div class="qnotice">暂时无法读取账户额度，请稍后刷新。</div>';
@@ -1785,12 +1767,15 @@ async function loadQuota(force = false) {
     quotaLoading = false;
     refresh.disabled = false;
     body.setAttribute('aria-busy', 'false');
+    if (quotaRefreshPending) {
+      quotaRefreshPending = false;
+      void loadQuota(true);
+    }
   }
 }
 
 function openSettings(focusClients = false) {
   $('#keyIn').value = state.settings.key;
-  $('#tokenIn').value = '';
   $('#sysIn').value = state.settings.system;
   $('#tempIn').value = state.settings.temp;
   $('#tempVal').textContent = Number(state.settings.temp).toFixed(1);
@@ -1812,7 +1797,6 @@ async function saveAll() {
   saveSettings();
   applyTheme();
 
-  const token = $('#traeTokenField').hidden ? '' : $('#tokenIn').value.trim();
   const msg = $('#saveMsg');
   const status = await refreshStatus();
   if (!status && apiKeyRejected) {
@@ -1821,27 +1805,8 @@ async function saveAll() {
     $('#keyIn').focus();
     return;
   }
-  if (token && (state.adapter === 'trae' || state.adapter === 'solo')) {
-    try {
-      await api('/v1/token', {
-        method: 'POST',
-        body: JSON.stringify({ token }),
-      });
-      state.settings.token = '';
-      saveSettings();
-      msg.style.color = 'var(--ok)';
-      msg.textContent = '已保存，Trae 授权已生效。';
-      await refreshStatus();
-    } catch (e) {
-      msg.style.color = 'var(--danger)';
-      msg.textContent = 'token 注入失败：' + e.message;
-      await refreshStatus();
-      return;
-    }
-  } else {
-    msg.style.color = 'var(--ok)';
-    msg.textContent = '已保存';
-  }
+  msg.style.color = 'var(--ok)';
+  msg.textContent = '已保存';
   if (status) loadQuota(true);
   setTimeout(() => { if (!apiKeyMutationPending) $('#dlg').close(); }, 700);
 }
@@ -1849,7 +1814,7 @@ async function saveAll() {
 /* ---------------- boot ---------------- */
 function boot() {
   console.log(
-    '%c trae-gateway UI ' + UI_VERSION + ' ',
+    '%c niceRouter UI ' + UI_VERSION + ' ',
     'background:#5b6cff;color:#fff;padding:2px 6px;border-radius:3px;font-weight:600',
   );
   load();
@@ -1968,9 +1933,6 @@ function boot() {
     if (s) {
       report({ t: 'boot', where: location.protocol + '//' + location.host, ua: navigator.userAgent.slice(0, 70) });
       loadQuota();
-    }
-    if (s && $('#clientSetupField').hidden && (s.adapter === 'trae' || s.adapter === 'solo') && !s.hasToken) {
-      $('#hint').textContent = '还没填上游 token —— 点左下角齿轮';
     }
   });
   setInterval(() => { if (!document.hidden) loadQuota(); }, 30000);

@@ -15,30 +15,36 @@ const PROMPT = 'COMPLETION_PRIVATE_PROMPT_SENTINEL';
 const TEXT = 'COMPLETION_PRIVATE_ANSWER_SENTINEL';
 const REASONING = 'COMPLETION_PRIVATE_REASONING_SENTINEL';
 const ARGUMENT = 'COMPLETION_PRIVATE_ARGUMENT_SENTINEL';
-const usage = ['token_usage', { prompt_tokens: 11, completion_tokens: 7, reasoning_tokens: 3 }];
-const end = (reason) => ['done', reason == null ? {} : { finish_reason: reason }];
-const native = (args, first = false) => ['output', { tool_calls: [{ index: 0,
+const usage = { choices: [], usage: { prompt_tokens: 11, completion_tokens: 7, total_tokens: 18,
+  completion_tokens_details: { reasoning_tokens: 3 } } };
+const output = (delta, reason = null) => ({ choices: [{ delta, finish_reason: reason }] });
+const end = (reason) => output({}, reason);
+const native = (args, first = false) => output({ tool_calls: [{ index: 0,
   ...(first ? { id: 'call_completion_fixture', type: 'function' } : {}),
-  function_call: { ...(first ? { name: 'lookup' } : {}), arguments: args } }] }];
+  function: { ...(first ? { name: 'lookup' } : {}), arguments: args } }] });
 const scenarios = [
   ...['stop', 'length', undefined].map((reason, index) => ({ name: `reasoning_${index}`, reason,
-    events: [['output', { reasoning_content: REASONING }], usage, end(reason)], error: 'upstream_reasoning_only', reasoning: true })),
+    events: [output({ reasoning_content: REASONING }), usage, end(reason)], error: 'upstream_reasoning_only', reasoning: true })),
   { name: 'empty', reason: 'stop', events: [end('stop')], error: 'upstream_empty_response' },
-  { name: 'partial_text', reason: 'length', events: [['output', { response: TEXT }], usage, end('length')], text: TEXT, finish: 'length', outcome: 'incomplete' },
-  { name: 'normal_text', reason: 'stop', events: [['output', { response: TEXT }], usage, end('stop')], text: TEXT, finish: 'stop', outcome: 'completed' },
+  { name: 'partial_text', reason: 'length', events: [output({ content: TEXT }), usage, end('length')], text: TEXT, finish: 'length', outcome: 'incomplete' },
+  { name: 'normal_text', reason: 'stop', events: [output({ content: TEXT }), usage, end('stop')], text: TEXT, finish: 'stop', outcome: 'completed' },
   { name: 'tool_only', reason: 'tool_calls', events: [native('{}', true), usage, end('tool_calls')], tools: true, expectedArguments: {}, finish: 'tool_calls', outcome: 'completed' },
   { name: 'incomplete_tool', reason: 'length', events: [native('{', true), usage, end('length')], error: 'upstream_incomplete_tool_call' },
   { name: 'incremental_tool', reason: 'tool_calls', events: [native('{"file_path":', true), native(JSON.stringify(ARGUMENT) + '}'), usage, end('tool_calls')],
     tools: true, expectedArguments: { file_path: ARGUMENT }, finish: 'tool_calls', outcome: 'completed' },
-  { name: 'guard_incomplete_tool', reason: null, termination: 'tool_turn_boundary', events: [native('{"file_path":"', true),
-    ['output', { response: `<tool_call>{"name":"lookup","arguments":{"file_path":"${ARGUMENT}"}}</tool_call>\nUser: invented continuation` }],
-    native(ARGUMENT + '"}'), end('stop')], error: 'upstream_incomplete_tool_call' },
+  { name: 'missing_tool', reason: 'tool_calls', events: [end('tool_calls')], error: 'upstream_incomplete_tool_call' },
+];
+const toolHistory = [
+  { role: 'assistant', content: null, reasoning_content: REASONING, tool_calls: [
+    { id: 'prior_call', type: 'function', function: { name: 'lookup', arguments: JSON.stringify({ path: ARGUMENT }) } },
+  ] },
+  { role: 'tool', tool_call_id: 'prior_call', content: 'prior result' },
 ];
 const byName = new Map(scenarios.map((scenario) => [scenario.name, scenario]));
 const requests = [];
 const completedScenarios = [];
 let upstream, child, stderr = '', checks = 0;
-const frame = ([name, data]) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`;
+const frame = (data) => `data: ${JSON.stringify(data)}\n\n`;
 
 function parseStream(source) {
   const data = source.split(/\r?\n/).filter((line) => line.startsWith('data:')).map((line) => line.slice(5).trim());
@@ -74,10 +80,9 @@ function checkSnapshot(snapshot, scenario) {
   if (Object.hasOwn(snapshot, 'adapter_done')) assert.equal(snapshot.adapter_done, true);
   if (Object.hasOwn(snapshot, 'upstream_done')) assert.equal(snapshot.upstream_done, scenario.termination !== 'tool_turn_boundary');
   if (snapshot.token_counts) {
-    const attempts = scenario.name === 'reasoning_0' ? 2 : 1;
-    assert.equal(snapshot.token_counts.prompt_tokens, 11 * attempts);
-    assert.equal(snapshot.token_counts.completion_tokens, 7 * attempts);
-    if (Object.hasOwn(snapshot.token_counts, 'reasoning_tokens')) assert.equal(snapshot.token_counts.reasoning_tokens, 3 * attempts);
+    assert.equal(snapshot.token_counts.prompt_tokens, 11);
+    assert.equal(snapshot.token_counts.completion_tokens, 7);
+    if (Object.hasOwn(snapshot.token_counts, 'reasoning_tokens')) assert.equal(snapshot.token_counts.reasoning_tokens, 3);
   }
   const forbidden = new Set(['prompt', 'messages', 'text', 'reasoning', 'arguments', 'content']);
   const visit = (value) => {
@@ -95,22 +100,20 @@ try {
   await writeFile(join(temporary, 'package.json'), '{"type":"module"}\n');
   const catalogue = '{"models":[{"id":"fixture","display":"Offline fixture"}]}\n';
   await writeFile(join(temporary, 'config', 'models.json'), catalogue);
-  await writeFile(join(temporary, 'config', 'models.solo.json'), catalogue);
-  await writeFile(join(temporary, 'config', 'trae-payload.json'), '{}\n');
 
   upstream = http.createServer(async (req, res) => {
     try {
       assert.equal(req.method, 'POST');
-      assert.equal(req.url, '/api/agent/v3/llm_utils_chat');
+      assert.equal(req.url, '/v1/chat/completions');
       const parts = []; for await (const part of req) parts.push(part);
       const body = JSON.parse(Buffer.concat(parts).toString('utf8'));
-      const text = (body.messages || []).flatMap((message) => message.content || [])
-        .find((part) => typeof part.text === 'string' && part.text.includes(PROMPT))?.text || '';
+      assert.deepEqual(body.messages.slice(1, -1), toolHistory);
+      const text = body.messages.at(-1).content;
       const scenario = byName.get(/case=([a-z0-9_]+)/.exec(text)?.[1]);
       assert.ok(scenario, 'unknown local scenario');
       requests.push(scenario);
       res.writeHead(200, { 'content-type': 'text/event-stream' });
-      res.end(scenario.events.map(frame).join(''));
+      res.end(scenario.events.map(frame).join('') + 'data: [DONE]\n\n');
     } catch (error) {
       if (!res.headersSent) res.writeHead(500);
       res.end(String(error.message));
@@ -124,11 +127,10 @@ try {
   const disabled = join(temporary, 'disabled-product-file');
   child = spawn(process.execPath, ['src/server.js'], {
     cwd: temporary, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'],
-    env: { ...process.env, PORT: String(port), HOST: '127.0.0.1', ADAPTER: 'solo', GATEWAY_KEY: 'completion-fixture',
-      TRAE_TOKEN: 'fixture-only', TRAE_BASE: `http://127.0.0.1:${upstream.address().port}`, TRAE_CAPTURE: '0',
-      TRAE_HEADERS: '{"authorization":"Cloud-IDE-JWT fixture-only","x-ide-token":"fixture-only"}',
-      SOLO_TIMEOUT_MS: '4000', QODER_WORKER: disabled, QODER_INTL_WORKER: disabled,
-      QODER_UMID: disabled, QODER_INTL_UMID: disabled, QODER_INTL_TOKEN: '', UPSTREAM_KEY: '',
+    env: { ...process.env, PORT: String(port), HOST: '127.0.0.1', ADAPTER: 'openai', GATEWAY_KEY: 'completion-fixture',
+      UPSTREAM_BASE: `http://127.0.0.1:${upstream.address().port}/v1`, UPSTREAM_KEY: 'loopback-only',
+      AUTO_DISCOVER_DESKTOP_AUTH: '0', QODER_WORKER: disabled, QODER_INTL_WORKER: disabled,
+      DOUBAO_ENABLED: '0', MINIMAX_CODE_ENABLED: '0',
       WORKBUDDY_ENABLED: '0', WORKBUDDY_AUTH_FILE: disabled, WORKBUDDY_PRODUCT_CONFIG: disabled,
       AUTO_CHECKIN_ENABLED: '0', MODELS_FILE: 'config/models.json', NO_PROXY: '127.0.0.1,localhost' },
   });
@@ -145,8 +147,8 @@ try {
   for (const streaming of [false, true]) for (const scenario of scenarios) {
     const response = await fetch(base + '/v1/chat/completions', {
       method: 'POST', headers: { authorization: 'Bearer completion-fixture', 'content-type': 'application/json' },
-      body: JSON.stringify({ model: 'solo::fixture', stream: streaming,
-        messages: [{ role: 'user', content: `${PROMPT}; case=${scenario.name}` }],
+      body: JSON.stringify({ model: 'openai::fixture', stream: streaming,
+        messages: [{ role: 'user', content: PROMPT }, ...toolHistory, { role: 'user', content: `case=${scenario.name}` }],
         tools: [{ type: 'function', function: { name: 'lookup', parameters: { type: 'object' } } }] }),
       signal: AbortSignal.timeout(5000),
     });
@@ -198,9 +200,9 @@ try {
     if (completions.length === completedScenarios.length) break;
     await delay(20);
   }
-  assert.equal(requests.length, scenarios.length * 2 + 2);
+  assert.equal(requests.length, scenarios.length * 2);
   for (const scenario of scenarios) assert.equal(requests.filter((request) => request === scenario).length,
-    scenario.name === 'reasoning_0' ? 4 : 2, `unexpected upstream attempt count for ${scenario.name}`);
+    2, `unexpected upstream attempt count for ${scenario.name}`);
   assert.equal(completions.length, completedScenarios.length);
   for (let index = 0; index < completions.length; index++) checkSnapshot(completions[index], completedScenarios[index]);
   for (const secret of [PROMPT, TEXT, REASONING, ARGUMENT]) assert.equal(log.includes(secret), false, 'private fixture content leaked into logs');

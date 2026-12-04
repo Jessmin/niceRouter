@@ -36,24 +36,39 @@ function readUmid(file) {
   }
 }
 
-// 本机会话提供授权，官方安装目录补充缺失的产品请求头。
-const session = tryReadJson('config/trae-session.json') || {};
-const traeBase = process.env.TRAE_BASE || session.base || TRAE_CHAT_BASE;
-const traePayBase = process.env.TRAE_PAY_BASE || TRAE_PAY_BASE;
-const traeHeaders = Object.fromEntries([
-  ...Object.entries(session.headers || {}),
-  ...Object.entries(JSON.parse(process.env.TRAE_HEADERS || '{}')),
-].map(([key, value]) => [key.toLowerCase(), value]));
-const stripTraeScheme = (value) => typeof value === 'string' ? value.trim().replace(/^(?:Cloud-IDE-JWT|Bearer)\s+/i, '') : '';
-const envTraeToken = stripTraeScheme(process.env.TRAE_TOKEN);
-if (envTraeToken) {
-  traeHeaders.authorization = `Cloud-IDE-JWT ${envTraeToken}`;
-  traeHeaders['x-ide-token'] = envTraeToken;
+const requestedAdapter = process.env.ADAPTER || 'workbuddy';
+
+// Only standalone legacy adapter tools need these settings.
+let legacyTrae;
+function loadLegacyTrae() {
+  const session = tryReadJson('config/trae-session.json') || {};
+  const base = process.env.TRAE_BASE || session.base || TRAE_CHAT_BASE;
+  const payBase = process.env.TRAE_PAY_BASE || TRAE_PAY_BASE;
+  const headers = Object.fromEntries([
+    ...Object.entries(session.headers || {}),
+    ...Object.entries(JSON.parse(process.env.TRAE_HEADERS || '{}')),
+  ].map(([key, value]) => [key.toLowerCase(), value]));
+  const stripScheme = (value) => typeof value === 'string' ? value.trim().replace(/^(?:Cloud-IDE-JWT|Bearer)\s+/i, '') : '';
+  const token = stripScheme(process.env.TRAE_TOKEN);
+  if (token) {
+    headers.authorization = `Cloud-IDE-JWT ${token}`;
+    headers['x-ide-token'] = token;
+  }
+  const device = String(process.env.TRAE_DEVICE_ID || '').trim();
+  if (device) headers['x-device-id'] = device;
+  fillTraeDesktopHeaders(headers, { base, payBase });
+  return {
+    base, payBase, headers,
+    token: token || stripScheme(headers.authorization),
+    deviceId: String(headers['x-device-id'] || session.deviceId || '').trim(),
+    chatPath: process.env.TRAE_CHAT_PATH || session.chatPath || '/api/ide/v1/chat',
+    modelListPath: session.modelListPath || '/api/ide/v1/model_list?type=chat',
+    intent: process.env.TRAE_INTENT || session.intent || 'general_qa_intent',
+    payloadTemplate: readFileSync(join(ROOT, 'config/trae-payload.json'), 'utf8'),
+    timeoutMs: Number(process.env.TRAE_TIMEOUT_MS || 180000),
+    capture: process.env.TRAE_CAPTURE === '1',
+  };
 }
-const envTraeDeviceId = String(process.env.TRAE_DEVICE_ID || '').trim();
-if (envTraeDeviceId) traeHeaders['x-device-id'] = envTraeDeviceId;
-fillTraeDesktopHeaders(traeHeaders, { base: traeBase, payBase: traePayBase });
-const traeDeviceId = String(traeHeaders['x-device-id'] || session.deviceId || '').trim();
 
 export const config = {
   port: Number(process.env.PORT || 8787),
@@ -62,8 +77,8 @@ export const config = {
   // 已部署的旧 GATEWAY_KEY 可继续作为显式 API 密钥。
   gatewayKey: process.env.GATEWAY_KEY || '',
 
-  // 未带 provider 前缀的请求默认走 SOLO；各真实通道仍可通过模型前缀独立使用。
-  adapter: process.env.ADAPTER || 'solo',
+  // Migrate existing installations that explicitly selected a retired provider.
+  adapter: ['trae', 'solo'].includes(requestedAdapter) ? 'workbuddy' : requestedAdapter,
 
   // ADAPTER=openai 时用：换厂商只要改 base 和 key
   upstream: {
@@ -72,23 +87,8 @@ export const config = {
     headers: JSON.parse(process.env.UPSTREAM_HEADERS || '{}'),
   },
 
-  trae: {
-    base: traeBase,
-    // 积分/权益接口在另一个域名（抓包实证，用 base 会 404）
-    payBase: traePayBase,
-    deviceId: traeDeviceId,
-    chatPath: process.env.TRAE_CHAT_PATH || session.chatPath || '/api/ide/v1/chat',
-    modelListPath: session.modelListPath || '/api/ide/v1/model_list?type=chat',
-    // 通用问答 intent，缺了它非默认模型会报 "intent not found"
-    intent: process.env.TRAE_INTENT || session.intent || 'general_qa_intent',
-    token: envTraeToken || stripTraeScheme(traeHeaders.authorization),
-    headers: traeHeaders,
-    // Body template, kept as raw text so {{placeholders}} can sit outside quotes.
-    payloadTemplate: readFileSync(join(ROOT, 'config/trae-payload.json'), 'utf8'),
-    timeoutMs: Number(process.env.TRAE_TIMEOUT_MS || 180000),
-    // Dump every upstream request/response pair to ./captures for inspection
-    capture: process.env.TRAE_CAPTURE === '1',
-  },
+  get trae() { return legacyTrae ??= loadLegacyTrae(); },
+  set trae(value) { legacyTrae = value; },
 
   // solo_agent 通道：/api/agent/v3/llm_utils_chat（明文可用，能调 110 个真实模型）
   // 代价是排队，免费档实测要等 2~3 分钟，所以超时给到 10 分钟
@@ -98,7 +98,7 @@ export const config = {
     function: process.env.SOLO_FUNCTION || 'solo_agent',
     timeoutMs: Number(process.env.SOLO_TIMEOUT_MS || 600000),
   },
-  soloModels: (tryReadJson('config/models.solo.json') || {}).models || [],
+  get soloModels() { return tryReadJson('config/models.solo.json')?.models || []; },
 
   // Qoder CN —— 复用官方 CLI（签名在 WASM 里，直连必 403，详见 config/intel-qoder-cn.md）
   qoder: {

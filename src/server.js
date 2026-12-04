@@ -5,8 +5,6 @@ import { createWriteStream, existsSync, readFileSync, readdirSync } from 'node:f
 import { join, extname, normalize } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { config, hydrateQoderDesktopSessions } from './config.js';
-import { traeAdapter } from './adapters/trae.js';
-import { soloAdapter } from './adapters/solo.js';
 import { qoderAdapter } from './adapters/qoder.js';
 import { qoderIntlAdapter } from './adapters/qoder-intl.js';
 import { workbuddyAdapter } from './adapters/workbuddy.js';
@@ -70,8 +68,6 @@ const minimaxAdapter = {
   checkin: (opts) => minimaxCheckin(opts, minimaxCodeConfig),
 };
 const ADAPTERS = {
-  trae: traeAdapter,
-  solo: soloAdapter,
   qoder: qoderAdapter,
   'qoder-intl': qoderIntlAdapter,
   workbuddy: workbuddyAdapter,
@@ -97,8 +93,6 @@ const PROVIDERS = {
   workbuddy: { adapter: workbuddyAdapter, enabled: () => workbuddyConfig.enabled() && workbuddyAdapter.models().length > 0 },
   'minimax-code': { adapter: minimaxAdapter, enabled: () => minimaxAdapter.enabled() },
   doubao: { adapter: doubaoAdapter, enabled: () => doubaoAdapter.enabled() },
-  solo: { adapter: soloAdapter, enabled: () => Boolean(config.trae.token) },
-  trae: { adapter: traeAdapter, enabled: () => Boolean(config.trae.token) },
   openai: { adapter: openaiAdapter, enabled: () => Boolean(config.upstream.apiKey) },
 };
 
@@ -109,10 +103,10 @@ function enabledProviders() {
 }
 
 const autoCheckin = createAutoCheckin({
+  isRegisteredProvider: (name) => Object.hasOwn(PROVIDERS, name),
   getProviders: () => enabledProviders()
     .filter(({ adapter }) => typeof adapter.checkin === 'function')
     .map(({ name, adapter }) => ({ name, adapter,
-      accountKey: name === 'solo' || name === 'trae' ? 'trae' : name,
       resetHour: name === 'qoder' || name === 'qoder-intl' ? 10 : 0,
     })),
   stateFile: join(config.rootDir, '.workbuddy', 'auto-checkin-state.json'),
@@ -123,7 +117,7 @@ function defaultProvider() {
   return { name: config.adapter, adapter: ADAPTERS[config.adapter] };
 }
 
-/** 聚合所有已启用 provider 的模型：[{id:'solo::glm-5__max', display, provider, context?}] */
+/** 聚合所有已启用 provider 的模型。 */
 function allModels(providers = enabledProviders()) {
   const out = [];
   for (const { name, adapter } of providers) {
@@ -366,9 +360,6 @@ async function handleChat(req, res) {
     );
   }
   const { adapter, model, name: providerName } = resolved;
-  if ((providerName === 'trae' || providerName === 'solo') && !config.trae.token) {
-    return oaError(res, 400, '上游 token 未配置，请先在设置里填入 Trae token', 'authentication_error');
-  }
   if (adapter.name === 'openai' && !config.upstream.apiKey) {
     return oaError(
       res,
@@ -500,7 +491,7 @@ async function handleChat(req, res) {
     let sawToolCall = false;
     const seenToolIdx = new Set();
     for await (const d of consume) {
-      // solo 通道会排队，把进度用扩展字段下发；不污染 content / reasoning_content
+      // 用扩展字段单独返回上游状态。
       if (d.status) {
         send({ ...chunk(id, rawModel, {}), gateway_status: d.status });
         log(`  ${d.status}`);
@@ -508,7 +499,7 @@ async function handleChat(req, res) {
       }
       if (d.toolCall) {
         sawToolCall = true;
-        // 部分通道（trae/qoder 的文本兜底）没有 id，官方 SDK 需要首帧带 id
+        // 部分通道没有 id，官方 SDK 需要首帧带 id。
         const idx = Number.isInteger(d.toolCall.index) ? d.toolCall.index : 0;
         if (!d.toolCall.id && !seenToolIdx.has(idx)) {
           d.toolCall.id = `call_${randomUUID().replace(/-/g, '').slice(0, 24)}`;
@@ -614,7 +605,6 @@ export const server = http.createServer(async (req, res) => {
         })),
         clients: desktopClientStatuses(providers.map(({ name }) => name), pendingDesktopFolders),
         desktopSetup: { canPickFolder: Boolean(desktopSetupOrigin(req)), restartRequired: pendingDesktopFolders.size > 0 },
-        hasToken: Boolean(config.trae.token),
         hasUpstreamKey: Boolean(config.upstream.apiKey),
         upstreamBase: config.upstream.baseUrl || '',
         gatewayKeyRequired: true,
@@ -628,22 +618,6 @@ export const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && path === '/v1/desktop-folder') return await handleDesktopFolder(req, res);
-
-    if (req.method === 'POST' && path === '/v1/token') {
-      if (!origin || (req.headers.origin && req.headers.origin !== origin)) {
-        return oaError(res, 403, '请在网关本机设置 Trae 授权。', 'permission_error');
-      }
-      if (!PROVIDERS.trae.enabled() && !PROVIDERS.solo.enabled() && config.adapter !== 'trae' && config.adapter !== 'solo') {
-        return oaError(res, 400, '当前没有需要 token 的通道', 'invalid_request_error');
-      }
-      const body = await readBody(req, 65536);
-      const token = String(body.token || '').trim();
-      if (!token) return oaError(res, 400, 'token 不能为空', 'invalid_request_error');
-      config.trae.token = token.replace(/^(?:Bearer|Cloud-IDE-JWT)\s+/i, '');
-      config.trae.headers.authorization = `Cloud-IDE-JWT ${config.trae.token}`;
-      config.trae.headers['x-ide-token'] = config.trae.token;
-      return json(res, 200, { ok: true, hasToken: true });
-    }
 
     if (req.method === 'GET' && path === '/v1/models') {
       const list = allModels();
@@ -674,7 +648,6 @@ export const server = http.createServer(async (req, res) => {
               return;
             }
             try {
-              // trae / solo share one account and the same quota implementation.
               out[name] = await quotaWithUsage(adapter);
             } catch (e) {
               out[name] = { error: String(e.message || e) };

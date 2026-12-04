@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { desktopInstall } from './desktop-installs.js';
-import { buildWorkbuddyCatalog, resolveWorkbuddyProduct } from './workbuddy-models.js';
+import { buildWorkbuddyCatalog, isWorkbuddyGatewayModel, resolveWorkbuddyProduct } from './workbuddy-models.js';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const installed = desktopInstall('workbuddy');
@@ -55,11 +55,11 @@ export const workbuddyConfig = {
       const cacheModified = modelFiles.get(this.productFile)?.modified || 0;
       const preferSnapshot = !process.env.WORKBUDDY_PRODUCT_CONFIG && snapshotModels.length && Date.parse(snapshot.refreshedAt) > cacheModified;
       if (!preferSnapshot) {
-        const models = buildWorkbuddyCatalog(resolveWorkbuddyProduct(this.packagedProduct(), cachedProduct)).models;
-        if (models.length) return models;
+        const product = resolveWorkbuddyProduct(this.packagedProduct(), cachedProduct);
+        return buildWorkbuddyCatalog(product).models.filter(isWorkbuddyGatewayModel);
       }
     }
-    if (snapshotModels.length) return snapshotModels.map((model) => ({ ...model }));
-    return buildWorkbuddyCatalog(this.packagedProduct()).models;
+    if (Array.isArray(snapshot?.models)) return snapshotModels.filter(isWorkbuddyGatewayModel).map((model) => ({ ...model }));
+    return buildWorkbuddyCatalog(this.packagedProduct()).models.filter(isWorkbuddyGatewayModel);
   },
 };

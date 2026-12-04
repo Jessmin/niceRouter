@@ -33,40 +33,36 @@ Authorization: Bearer <你的 API 密钥>
 | `GET` | `/v1/status` | 适配器、客户端接入状态、模型、可用地址及 build/pid/startedAt |
 | `POST` | `/v1/desktop-folder` | Windows 本机网页选择指定客户端的安装文件夹 |
 | `GET` | `/v1/quota` | 各通道积分 / 套餐 / 签到奖励包 |
-| `GET` | `/v1/checkin` | 只读签到状态；可加 `?provider=trae` |
-| `POST` | `/v1/checkin` | 默认查询；body `{provider, action:"claim"}` 才领取。trae/solo 共享签到 |
+| `GET` | `/v1/checkin` | 查询签到状态，可加 `?provider=workbuddy` |
+| `POST` | `/v1/checkin` | 默认查询，传入 `{"provider":"workbuddy","action":"claim"}` 可领取该通道的签到奖励 |
 | `GET` | `/health` | 存活探针和基本运行状态，无需密钥 |
 
 `/v1/completions`、`/v1/embeddings`、`/v1/images/*` **没有实现**，调用会 404。
 
-`/v1/status.clients` 列出支持的桌面客户端，每项有 `name`、`installed`、`providers`、`state` 和 `message`。`installed` 表示找到本机安装，`providers` 列出该客户端当前接入的模型通道，`state` 区分 `enabled`、`setup_required`、`not_detected` 和 `disabled`。额度或签到缺配置时，已接入的模型仍可出现在 `/v1/models`。Trae IDE 与 SOLO 合在一个客户端条目中。
+`/v1/status.clients` 列出支持的桌面客户端，每项有 `name`、`installed`、`providers`、`state` 和 `message`。`installed` 表示找到本机安装，`providers` 列出该客户端当前接入的模型通道，`state` 区分 `enabled`、`setup_required`、`not_detected` 和 `disabled`。额度或签到缺配置时，已接入的模型仍可出现在 `/v1/models`。
 
 本机网页可根据 `desktopSetup.canPickFolder` 与客户端的 `needsInstallFolder` 显示目录选择按钮。`POST /v1/desktop-folder` 接收客户端 ID，例如 `{ "provider": "qoder" }`，通过 Windows 对话框选择并验证安装目录。关闭或取消选择返回 `selected: false`。保存成功返回 `selected: true`，状态中的 `folderPending` 和 `desktopSetup.restartRequired` 表示目录将在下次启动时生效。
 
 按用户授权，网关启动即补签，运行期间每15分钟自动检查并领取可领奖励。
 `GET /v1/quota` 和 `GET /v1/checkin` 保持只读，顶层 `automation` 提供启用状态、检查时间和各通道结果。
-Trae/SOLO共享账号去重；后台运行不依赖网页打开。`AUTO_CHECKIN_ENABLED=0` 可关闭。
+关闭网页后仍会在后台检查签到。设置 `AUTO_CHECKIN_ENABLED=0` 可关闭自动签到。
 
 `/v1/quota` 的账户条目包含 `usagePeriods.today`、`usagePeriods.month`、`usagePeriods.since` 和 `usagePeriods.method`，表示按北京时间统计的本地已用积分、记录起点和统计方式。账本保存在网关本机，重启后继续累计。
-Qoder 记录网关实际收到的请求扣费，`method` 为 `charges`。Trae / SOLO 共用一份账本，和 WorkBuddy、MiniMax Code 一样，利用原有余额刷新中可匹配的累计消耗差额估算，`method` 为 `snapshot`。跨日的快照差额只计入当月，跨月差额不计入。该周期尚无可比较的快照时返回 `null`。统计不另查官网用量明细，也不回填启用前的消耗。
+Qoder 记录网关实际收到的请求扣费，`method` 为 `charges`。WorkBuddy 和 MiniMax Code 根据两次余额刷新中可匹配的累计消耗差额估算用量，`method` 为 `snapshot`。跨日的快照差额只计入当月，跨月差额不计入。该周期尚无可比较的快照时返回 `null`。统计不另查官网用量明细，也不回填启用前的消耗。
 
 ## 通道与模型 ID
 
-模型 ID 用 `通道::模型` 前缀路由，不带前缀走启动时的 `ADAPTER`，默认是 SOLO。默认通道未启用时，请选择模型列表中的完整 ID。无效的 `ADAPTER` 会阻止网关启动。
+模型 ID 用 `通道::模型` 前缀路由，不带前缀时使用 `ADAPTER` 指定的通道，默认是 WorkBuddy。升级时，旧配置里的 `ADAPTER=trae` 或 `ADAPTER=solo` 自动使用 WorkBuddy。客户端以前保存的模型 ID 需改为 `/v1/models` 返回的完整 ID。未知的 `ADAPTER` 会阻止网关启动。
 
 | 通道 | 前缀 | 模型 | 特点 |
 | --- | --- | --- | --- |
 | Qoder CN | `qoder::` | Auto / Fast / Qwen3.8-Max / Qwen3.8-Flash / DeepSeek-V4-Pro / DeepSeek-Flash / GLM-5.3 / GLM-5.3-Flash / Kimi-K3.1-Pro / Kimi-K2.8-Preview / Step-5-Preview / MiniMax-M3.1-Flash | 复用官方 CLI，冷启动约 1.5s，按积分计费（响应里带 `gateway_status: 本次消耗 x 积分`） |
 | Qoder 国际版 | `qoder-intl::` | 官方清单14项，例如 efficient / ultimate / auto | 独立账号；复用官方CLI，支持正文/思考真增量。上游token usage当前为0 |
-| WorkBuddy | `workbuddy::` | 官方实时清单，以 `/v1/models` 为准 | 复用官方CLI及桌面登录；真实usage；自动检查签到，当前无活动时跳过 |
-| MiniMax Code | `minimax-code::` | `MiniMax-M3` / `MiniMax-M3.1-Flash` | 复用本机 MiniMax Code 登录，支持流式和原生工具调用，自动签到 |
+| WorkBuddy | `workbuddy::` | DeepSeek（移除 V3、R1 系列）和 MiniMax 聊天模型，包括 `deepseek-v4.1-flash` 和 `minimax-m4`，完整 ID 见 `/v1/models` | 复用官方 CLI 及桌面登录，返回实际用量，自动检查签到 |
+| MiniMax Code | `minimax-code::` | `MiniMax-M4` / `MiniMax-M3.1-Flash` / `MiniMax-M3` | 复用本机 MiniMax Code 登录，支持流式和原生工具调用，自动签到 |
 | 豆包 | `doubao::` | `0` 快速 / `3` 专家 | 复用当前 Windows 用户的豆包加密授权，流式聊天与文本工具协议，后台检查并执行可用签到 |
-| Trae SOLO | `solo::` | 110 个真实模型 | 免费额度充足，但可能要排队 |
-| Trae IDE | `trae::` | 5 个基础模型 | 秒回，不排队 |
 
-例：`qoder::GLM-5.3`、`solo::glm-5__max`、`trae::deepseek-V3`。
-
-DeepSeek Harness 使用 **OpenAI Chat Completions** 协议，Base URL 填网关的 `/v1` 地址。调用方声明的工具会返回为 `tool_calls`，Harness 执行后用原 `tool_call_id` 回传 `role: tool` 消息。SOLO 和 MiniMax Code 走原生工具协议，Qoder 两版、WorkBuddy、豆包和 Trae IDE 由网关解析文本工具协议。
+DeepSeek Harness 使用 **OpenAI Chat Completions** 协议，Base URL 填网关的 `/v1` 地址。调用方声明的工具会返回为 `tool_calls`，Harness 执行后用原 `tool_call_id` 回传 `role: tool` 消息。MiniMax Code 走原生工具协议。Qoder 两版、WorkBuddy 和豆包由网关解析文本工具协议。
 
 Qoder 两版的 CLI 禁用本机工具和 MCP，只负责生成当前回复。首批工具后的普通正文会结束本轮，紧邻的并行工具块仍可保留；完整助手消息或消息结束事件已确认该批调用时，网关直接交还 Harness，不等待 CLI 后续续写。历史正文与工具结果按数据引用，调用 ID 保留。Qoder 适配层没有自动补全、重试或改选模型。
 
@@ -82,7 +78,7 @@ WorkBuddy 支持说明文字后以 Markdown JSON 代码块包装的完整 `{ "to
 
 豆包的 `GET /v1/quota?provider=doubao` 与 `GET /v1/checkin?provider=doubao` 使用本机加密授权读取当前账号的额度和活动状态。自动签到由后台处理。授权刷新和迁移步骤见 [README](README.md)。
 
-MiniMax Code 默认使用本机国内版登录，模型 ID 示例为 `minimax-code::MiniMax-M3.1-Flash`。
+MiniMax Code 默认使用本机国内版登录。M4 的模型 ID 为 `minimax-code::MiniMax-M4`，使用标准 400,000 token 上下文，最大输出为 128,000 tokens。
 网关优先向桌面客户端获取官方短期凭据。桌面客户端关闭后，网关仍可使用当前有效凭据直至到期。
 MiniMax Code 签到由后台执行。可携带 API 密钥手动领取。
 `MINIMAX_CODE_ENABLED=0` 可关闭该通道。
@@ -93,16 +89,13 @@ MiniMax Code 签到由后台执行。可携带 API 密钥手动领取。
 curl -s http://127.0.0.1:8787/v1/models -H "Authorization: Bearer $NICEROUTER_API_KEY"
 ```
 
-模型 ID 一定要用这里返回的原样字符串，**后缀 `__dev` / `__max` 不能省**：
+从响应的 `data[].id` 复制完整模型 ID，保留通道前缀和原有大小写。例如登录对应客户端后，可以看到以下条目。
 
 ```
-glm-5__max
-deepseek-v4.1-flash__dev
-Doubao-Seed-2.1-Pro__max
+workbuddy::deepseek-v4.1-flash
+workbuddy::minimax-m4
+minimax-code::MiniMax-M4
 ```
-
-同一个模型的两个后缀是两套后端配置（不同上下文 / 是否带思考链），
-传裸名 `glm-5` 会返回 404。
 
 ## curl
 
@@ -113,7 +106,7 @@ curl -s http://127.0.0.1:8787/v1/chat/completions \
   -H "Authorization: Bearer $NICEROUTER_API_KEY" \
   -H "content-type: application/json" \
   -d '{
-    "model": "glm-5__max",
+    "model": "workbuddy::deepseek-v4.1-flash",
     "messages": [
       {"role": "system", "content": "回答尽量简洁"},
       {"role": "user", "content": "用一句话介绍你自己"}
@@ -128,12 +121,12 @@ curl -s http://127.0.0.1:8787/v1/chat/completions \
 {
   "id": "chatcmpl-5b2544fba14d45219afe4572",
   "object": "chat.completion",
-  "model": "glm-5__max",
+  "model": "workbuddy::deepseek-v4.1-flash",
   "choices": [{
     "index": 0,
     "message": {
       "role": "assistant",
-      "content": "我是字节跳动开发的 AI 豆包，可以帮你解答问题。",
+      "content": "我是一个可以回答问题、协助写作与编程的 AI 助手。",
       "reasoning_content": "用户要一句话介绍……"
     },
     "finish_reason": "stop"
@@ -148,7 +141,7 @@ curl -s http://127.0.0.1:8787/v1/chat/completions \
 curl -sN http://127.0.0.1:8787/v1/chat/completions \
   -H "Authorization: Bearer $NICEROUTER_API_KEY" \
   -H "content-type: application/json" \
-  -d '{"model":"glm-5__max","stream":true,
+  -d '{"model":"workbuddy::deepseek-v4.1-flash","stream":true,
        "messages":[{"role":"user","content":"数到五"}]}'
 ```
 
@@ -163,18 +156,17 @@ from openai import OpenAI
 client = OpenAI(
     base_url="http://127.0.0.1:8787/v1",
     api_key=os.environ["NICEROUTER_API_KEY"],
-    timeout=600,               # solo 通道会排队，别用默认的 60 秒
 )
 
 r = client.chat.completions.create(
-    model="glm-5__max",
+    model="workbuddy::deepseek-v4.1-flash",
     messages=[{"role": "user", "content": "你好"}],
 )
 print(r.choices[0].message.content)
 
 # 流式
 stream = client.chat.completions.create(
-    model="glm-5__max",
+    model="workbuddy::deepseek-v4.1-flash",
     messages=[{"role": "user", "content": "数到五"}],
     stream=True,
 )
@@ -198,7 +190,7 @@ const client = new OpenAI({
 });
 
 const stream = await client.chat.completions.create({
-  model: 'glm-5__max',
+  model: 'workbuddy::deepseek-v4.1-flash',
   messages: [{ role: 'user', content: '数到五' }],
   stream: true,
 });
@@ -215,7 +207,7 @@ const res = await fetch('http://127.0.0.1:8787/v1/chat/completions', {
   method: 'POST',
   headers: { 'content-type': 'application/json', authorization: `Bearer ${process.env.NICEROUTER_API_KEY}` },
   body: JSON.stringify({
-    model: 'glm-5__max',
+    model: 'workbuddy::deepseek-v4.1-flash',
     messages: [{ role: 'user', content: '你好' }],
   }),
 });
@@ -232,7 +224,7 @@ curl -s http://127.0.0.1:8787/v1/chat/completions \
   -H "Authorization: Bearer $NICEROUTER_API_KEY" \
   -H "content-type: application/json" \
   -d '{
-    "model": "solo::deepseek-v4.1-flash__max",
+    "model": "minimax-code::MiniMax-M4",
     "messages": [{"role":"user","content":"杭州天气怎么样？"}],
     "tools": [{
       "type": "function",
@@ -279,10 +271,10 @@ curl -s http://127.0.0.1:8787/v1/chat/completions \
 ```
 
 工具结果回灌就是标准 OpenAI 写法，**必须带 `tool_call_id`**，上一轮的 `tool_calls`
-原样放回 `messages` 里（网关会翻成上游要的 `function_call` 键）：
+原样放回 `messages` 里：
 
 ```json
-{"model":"solo::deepseek-v4.1-flash__max","tools":[ ... ],
+{"model":"minimax-code::MiniMax-M4","tools":[ ... ],
  "messages":[
    {"role":"user","content":"杭州天气怎么样？"},
    {"role":"assistant","content":null,"tool_calls":[{ "id":"call_x","type":"function",
@@ -295,9 +287,9 @@ curl -s http://127.0.0.1:8787/v1/chat/completions \
 
 | 通道 | 实现 |
 | --- | --- |
-| `solo::` | 原生。上游 `tools[].function.parameters` 必须是 JSON **字符串**，网关自动转换；`tool_calls` 帧里键名是 `function_call`，网关翻成 `function` |
+| `minimax-code::` | 网关将函数定义、调用和结果转换成 MiniMax Code 的原生工具协议 |
 | `openai::` | 原生透传 |
-| `trae::` `qoder::` `qoder-intl::` `workbuddy::` | 走文本协议：函数清单注入提示词，模型输出调用标记，网关还原。可靠性不如原生；客户端负责执行工具 |
+| `qoder::` `qoder-intl::` `workbuddy::` `doubao::` | 网关把函数清单放入提示词，将模型生成的工具标记转换为调用，由客户端执行 |
 
 ### 标记解析引擎（2026-11-10 起）
 
@@ -338,12 +330,11 @@ curl -s http://127.0.0.1:8787/v1/chat/completions \
 为了展示进度和诊断延迟，响应在标准 OpenAI 字段之外提供以下扩展。
 标准 SDK 会忽略它们，不影响兼容性。
 
-**`gateway_status`**：上游排队进度。`delta` 为空，只做状态提示。
-solo 通道高峰期会排队 1~3 分钟，前端靠它显示「前方还有 N 个请求」。
+**`gateway_status`** 用于流式状态提示。Qoder 收到扣费回执时会通过这个字段返回本次消耗的积分。
 
 ```json
 {"choices":[{"index":0,"delta":{},"finish_reason":null}],
- "gateway_status":"排队中，前面还有 42 个请求"}
+ "gateway_status":"本次消耗 0.1234 积分"}
 ```
 
 **`delta.reasoning_content`**：思考链增量。DeepSeek / GLM 这类推理模型会先吐思考再吐正文。
@@ -362,7 +353,7 @@ CLI通道的 `cli_first_event_ms` 仅表示首次CLI事件，不能当作上游H
 | --- | --- | --- |
 | 401 | `authentication_error` | 未提供有效的 API 密钥，或该密钥已撤销 |
 | 403 | `permission_error` | 来源地址不在允许范围，或该操作需要在本机执行 |
-| 400 | `authentication_error` | 上游 Trae token 缺失 / 过期（约 14 天） |
+| 400 | `authentication_error` | 无前缀的请求选用了尚未启用的默认通道 |
 | 404 | `invalid_request_error` | 模型名不存在（看 `available:` 后面那串） |
 | 400 | `invalid_request_error` | `messages` 为空 |
 | 502 | `upstream_error` | 上游返回异常，看 `gateway.log` |
@@ -382,16 +373,13 @@ CLI通道的 `cli_first_event_ms` 仅表示首次CLI事件，不能当作上游H
 | --- | --- |
 | API Base / Base URL | `http://<IP>:8787/v1` |
 | API Key | 在本机网页创建的 API 密钥 |
-| Model | 从 `/v1/models` 里挑，例如 `glm-5__max` |
+| Model | 从 `/v1/models` 里挑，例如 `workbuddy::deepseek-v4.1-flash` |
 
 Cherry Studio / Chatbox / Open WebUI / LobeChat / Dify / n8n 都是这一套。
 有些客户端会强制要求「测试连接」通过，它打的是 `/v1/models`，正常就能过。
 
 ## 注意事项
 
-- **超时设长一点。** solo 通道是公共调度池，空闲时段 1~3 秒，高峰能排到几分钟。
-  SDK 默认 60 秒会提前断开，建议 600 秒。
-- **别频繁中断重发。** 排队中取消，上游任务不会立刻释放，立刻重发等于重新排队尾。
 - **上下文要自己控制。** 网关不做历史裁剪，`messages` 多长就传多长，超长会被上游截断。
 - 会话过期后，按 README 中对应通道的步骤更新本机配置并重启。[通道与账号配置](README.md#通道与账号配置)
 - **仅供自用。** 这是拿你的个人账号额度在跑，不要对外提供服务。

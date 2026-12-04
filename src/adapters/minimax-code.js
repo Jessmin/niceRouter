@@ -10,6 +10,7 @@ const BASES = Object.freeze({
 const MODELS = [
   { id: 'MiniMax-M3.1-Flash', display: 'MiniMax-M3.1-Flash', type: 'reasoning', context: 512000, maxOutputTokens: 128000 },
   { id: 'MiniMax-M3', display: 'MiniMax-M3', type: 'reasoning', context: 512000, maxOutputTokens: 128000 },
+  { id: 'MiniMax-M4', display: 'MiniMax-M4', type: 'reasoning', context: 400000, maxOutputTokens: 128000 },
 ];
 const record = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const error = (message, code, status = 502, type = 'upstream_error') => Object.assign(new Error(message), { code, status, type });
