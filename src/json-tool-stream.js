@@ -118,6 +118,7 @@ function fieldsOf(source, start, end) {
   const fields = new Map();
   let i = skipSpace(source, start + 1);
   while (i < end - 1) {
+    const keyStart = i;
     const keyEnd = stringEnd(source, i);
     if (keyEnd < 0) return null;
     const key = JSON.parse(source.slice(i, keyEnd));
@@ -127,7 +128,7 @@ function fieldsOf(source, start, end) {
     i = skipSpace(source, i);
     const next = valueEnd(source, i);
     if (next < 0) return null;
-    fields.set(key, { start: i, end: next });
+    fields.set(key, { start: i, end: next, keyStart, keyEnd });
     i = skipSpace(source, next);
     if (source[i] === ',') i = skipSpace(source, i + 1);
     else break;
@@ -210,6 +211,34 @@ function callsFromValue(source, range, value, wrapped = false) {
   }
   const id = value.id ?? fn.id;
   return [{ ...(validId(id) ? { id } : {}), name, arguments: argumentsText }];
+}
+
+/** Qoder may flatten named parameters inside an explicit tool marker.
+ * Require the declared schema's keys; bare JSON must not enter this path.
+ * Copy field ranges instead of serializing parsed values (large integers and
+ * string escapes are part of the caller's original arguments). */
+export function parseFlatJsonToolCall(payload, argTypes) {
+  if (typeof payload !== 'string' || !argTypes) return null;
+  const source = payload.trim();
+  let value;
+  try { value = JSON.parse(source); } catch { return null; }
+  if (!value || typeof value !== 'object' || Array.isArray(value)
+    || !validName(value.name) || !Object.hasOwn(argTypes, value.name)
+    || ARGUMENT_KEYS.some((key) => Object.hasOwn(value, key))) return null;
+  const fields = fieldsOf(source, 0, source.length);
+  if (!fields) return null;
+  const declared = argTypes[value.name];
+  if (!declared || typeof declared !== 'object' || Array.isArray(declared)) return null;
+  const parameters = [];
+  for (const [key, range] of fields) {
+    if (key === 'name') continue;
+    if (Object.hasOwn(declared, key)) parameters.push(range);
+    else if (key !== 'id' && !(key === 'type' && value.type === 'function')) return null;
+  }
+  if (!parameters.length) return null;
+  const argumentsText = '{' + parameters.map((range) => source.slice(range.keyStart, range.end)).join(',') + '}';
+  const id = !Object.hasOwn(declared, 'id') && validId(value.id) ? value.id : null;
+  return { ...(id ? { id } : {}), name: value.name, arguments: argumentsText };
 }
 
 function completeTagAt(source, start) {

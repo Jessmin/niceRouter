@@ -26,7 +26,7 @@
  *     放宽的只有「拼写容错」和「失败的处置方式」。
  */
 
-import { parseJsonToolCalls } from './json-tool-stream.js';
+import { parseFlatJsonToolCall, parseJsonToolCalls } from './json-tool-stream.js';
 import { DsmlInlineArguments, parseDsmlCalls, scanDsmlTag } from './dsml.js';
 
 const MAX_HOLD = 8 * 1024 * 1024;
@@ -424,6 +424,13 @@ function readGlmCall(s, start, types = null) {
 
 /* --------------------------- 各类区块 --------------------------- */
 
+function parseTaggedJsonCalls(payload, ctx) {
+  const calls = parseJsonToolCalls(payload);
+  if (calls || ctx.allowFlatArguments === false) return calls;
+  const flat = parseFlatJsonToolCall(payload, ctx.argTypes);
+  return flat ? [flat] : null;
+}
+
 function readTagBlock(s, start, ctx) {
   const gt = s.indexOf('>', start);
   if (gt < 0 || gt - start > MAX_TAG) return null;
@@ -438,14 +445,14 @@ function readTagBlock(s, start, ctx) {
     const close = /(?:^|\n)[ \t]*```/.exec(rest);
     const bodyEnd = close ? nl + 1 + close.index : s.length;
     const inner = s.slice(nl + 1, bodyEnd);
-    calls = parseJsonToolCalls(inner) || parseDsmlCalls(inner) || null;
+    calls = parseTaggedJsonCalls(inner, ctx) || parseDsmlCalls(inner) || null;
     end = close ? nl + 1 + close.index + close[0].length : s.length;
   } else if (s[bodyStart] === '{' || s[bodyStart] === '[') {
     const ve = jsonValueEnd(s, bodyStart);
     if (ve > 0) {
       const payload = s.slice(bodyStart, ve);
       const inferred = inferMissingName(payload, ctx || {});
-      calls = parseJsonToolCalls(payload)
+      calls = parseTaggedJsonCalls(payload, ctx)
         || parseDsmlCalls(payload)
         || readInvokeChain(payload, 0, ctx.argTypes)?.calls
         || (inferred ? [inferred] : null)
@@ -814,7 +821,7 @@ function normalizeCall(raw, allowed, issues) {
  *   text  扣掉标记后的正文（标记之后的内容在出现调用时丢弃，模型自己编的结果不能回流）
  */
 export function parseMarkup(input, { allowedNames = null, allowBareJson = true, allowFenced = false, argTypes = null, silent = false,
-  keepTextAfterCalls = true, strictAfterCalls = false } = {}) {
+  keepTextAfterCalls = true, strictAfterCalls = false, startOfLine = true } = {}) {
   if (silent) quiet += 1;
   const s = String(input ?? '');
   const allowed = allowedNames == null ? null : new Set(allowedNames);
@@ -823,7 +830,7 @@ export function parseMarkup(input, { allowedNames = null, allowBareJson = true, 
   const calls = [];
   let text = '';
   let sawCall = false;
-  let lineStart = true;
+  let lineStart = startOfLine;
   let inlineTicks = 0;
   let i = 0;
   let textFrom = 0;
@@ -906,7 +913,9 @@ export function parseMarkup(input, { allowedNames = null, allowBareJson = true, 
       i += 1;
       continue;
     }
-    const block = readBlock(s, i, open, ctx);
+    // Flat named parameters are only a call at a standalone operation boundary.
+    // Quoted, escaped and Markdown reference text must not gain a new invocation.
+    const block = readBlock(s, i, open, { ...ctx, allowFlatArguments: lineStart || sawCall });
     if (open.kind === 'inertFence') {
       // 代码围栏整体跳过，作为普通正文
       i = fenceEnd(s, i);
@@ -1213,7 +1222,8 @@ export class MarkupSink {
     }
     const buf = this.pending + chunk;
     this.pending = '';
-    let lineStart = this.lineStart;
+    const initialLineStart = this.lineStart;
+    let lineStart = initialLineStart;
     let inlineTicks = this.inlineTicks;
     let out = '';
     let scan = 0;
@@ -1277,18 +1287,19 @@ export class MarkupSink {
       const cut = inlineTicks ? rest.length : rest.length - tailHoldLength(tail);
       this.inlineTicks = inlineTicks;
       this.pending = rest.slice(cut);
-      // 尾巴没有外发，行首状态要按残留尾巴重算
-      let ls = false;
-      for (const ch of this.pending) {
-        if (ch === '\n') ls = true;
-        else if (ch !== ' ' && ch !== '\t' && ch !== '\r') ls = false;
-      }
-      this.lineStart = this.pending ? ls : lineStart;
+      // Pending bytes will be scanned again. Preserve the state before their
+      // first byte, rather than treating a partial '<tool' as consumed prose.
+      const beforePending = buf.slice(0, scan + cut);
+      const lastLine = beforePending.lastIndexOf('\n') + 1;
+      this.lineStart = this.pending
+        ? (lastLine > 0 || initialLineStart) && /^[ \t\r]*$/.test(beforePending.slice(lastLine))
+        : lineStart;
       const text = out + rest.slice(0, cut);
       return text ? { text, calls: [] } : EMPTY;
     }
     const open = matchOpener(buf, hit, { ...this.opts, lineStart: hitLineStart });
     this.held = buf.slice(hit);
+    this.opts.startOfLine = hitLineStart || this.hadCall;
     const kind = open?.kind || 'tag';
     this.mode = kind === 'tag' || kind === 'dsml' || kind === 'wrapper' || kind === 'invoke'
       ? 'tag' : kind === 'fence' ? 'fence' : kind === 'inertFence' ? 'inert' : 'json';

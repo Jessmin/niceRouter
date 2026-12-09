@@ -1,6 +1,7 @@
 {
   "provider": "qoder",
-  "source": "Existing verified CN CLI catalogue (SOP W2)",
+  "source": "Official CN CLI --list-models and SDK initialize (host GUI session)",
+  "updatedAt": "2026-12-08T02:19:06.315Z",
   "models": [
     {
       "id": "Auto",
@@ -8,8 +9,8 @@
       "context": 200000
     },
     {
-      "id": "Fast",
-      "display": "Fast",
+      "id": "Qwen4-Max",
+      "display": "Qwen4-Max",
       "context": 200000
     },
     {
@@ -23,6 +24,16 @@
       "context": 200000
     },
     {
+      "id": "MiniMax-M4",
+      "display": "MiniMax-M4",
+      "context": 200000
+    },
+    {
+      "id": "Step-5",
+      "display": "Step-5",
+      "context": 200000
+    },
+    {
       "id": "DeepSeek-V4-Pro",
       "display": "DeepSeek-V4-Pro",
       "context": 200000
@@ -30,6 +41,11 @@
     {
       "id": "DeepSeek-Flash",
       "display": "DeepSeek-Flash",
+      "context": 200000
+    },
+    {
+      "id": "GLM-5.4",
+      "display": "GLM-5.4",
       "context": 200000
     },
     {
@@ -53,13 +69,13 @@
       "context": 200000
     },
     {
-      "id": "Step-5-Preview",
-      "display": "Step-5-Preview",
+      "id": "MiniMax-M3.1-Flash",
+      "display": "MiniMax-M3.1-Flash",
       "context": 200000
     },
     {
-      "id": "MiniMax-M3.1-Flash",
-      "display": "MiniMax-M3.1-Flash",
+      "id": "MiMo-V2.6-Pro",
+      "display": "MiMo-V2.6-Pro",
       "context": 200000
     }
   ]

@@ -56,8 +56,8 @@ Qoder 记录网关实际收到的请求扣费，`method` 为 `charges`。WorkBud
 
 | 通道 | 前缀 | 模型 | 特点 |
 | --- | --- | --- | --- |
-| Qoder CN | `qoder::` | Auto / Fast / Qwen3.8-Max / Qwen3.8-Flash / DeepSeek-V4-Pro / DeepSeek-Flash / GLM-5.3 / GLM-5.3-Flash / Kimi-K3.1-Pro / Kimi-K2.8-Preview / Step-5-Preview / MiniMax-M3.1-Flash | 复用官方 CLI，冷启动约 1.5s，按积分计费（响应里带 `gateway_status: 本次消耗 x 积分`） |
-| Qoder 国际版 | `qoder-intl::` | 官方清单14项，例如 efficient / ultimate / auto | 独立账号；复用官方CLI，支持正文/思考真增量。上游token usage当前为0 |
+| Qoder CN | `qoder::` | 官方清单15项，包括 MiniMax-M4 / Qwen4-Max / GLM-5.4 / Step-5 / MiMo-V2.6-Pro，完整 ID 见 `/v1/models` | 复用官方 CLI，冷启动约 1.5s，按积分计费（响应里带 `gateway_status: 本次消耗 x 积分`） |
+| Qoder 国际版 | `qoder-intl::` | 官方清单19项，MiniMax M4 的 ID 为 `qoder-intl::mmodel_latest`，完整 ID 见 `/v1/models` | 独立账号；复用官方CLI，支持正文/思考真增量。上游token usage当前为0 |
 | WorkBuddy | `workbuddy::` | DeepSeek（移除 V3、R1 系列）和 MiniMax 聊天模型，包括 `deepseek-v4.1-flash` 和 `minimax-m4`，完整 ID 见 `/v1/models` | 复用官方 CLI 及桌面登录，返回实际用量，自动检查签到 |
 | MiniMax Code | `minimax-code::` | `MiniMax-M4` / `MiniMax-M3.1-Flash` / `MiniMax-M3` | 复用本机 MiniMax Code 登录，支持流式和原生工具调用，自动签到 |
 | 豆包 | `doubao::` | `0` 快速 / `3` 专家 | 复用当前 Windows 用户的豆包加密授权，流式聊天与文本工具协议，后台检查并执行可用签到 |
@@ -71,6 +71,8 @@ DSH 的上下文压缩调用会保留工具声明以复用缓存，同时在最�
 Qoder SDK 可能将同一消息的思考块和文本块拆成多个 `assistant` 事件。只有思考、没有文本块的事件不会触发工具帧结束校验；参数及闭合标记可继续由后面的文本增量或完整快照补齐。
 
 Qoder 已观察到以行首 `<tool_call>` 包住完整单次调用 JSON，却用 `</｜｜DSML｜｜ parameter>` 收尾的混合格式。该通道仅在单层包装、JSON 和对象参数完整、本轮工具名已声明时将这个收尾识别为调用结束；保留原调用 ID 与参数，不补残缺 JSON。内联引用、代码围栏及其他通道不启用这项兼容。
+
+Qoder MiniMax M4 也会把参数平铺成 `<tool_call>{"name":"read","path":"…"}</tool_call>`。行首或紧接已确认调用的显式工具块中，只要名称已声明且参数键匹配该工具的 schema，网关会将其还原为结构化 `tool_calls`，保留参数原始值。裸 JSON、行内引用和代码示例不使用这项兼容；分片标签会保留其开头的行首状态。
 
 WorkBuddy 支持说明文字后以 Markdown JSON 代码块包装的完整 `{ "tool_calls": [...] }`。只有完整闭合、参数合法且本轮全部已声明的调用才会转换；普通代码、schema、嵌套示例和不完整块保持数据。`tool_choice: "none"` 以及已识别的 DSH 压缩请求保留原文。最终快照仅在与已收到的原文前缀完全一致时补齐缺失尾部，不猜参数；强制工具缺失明确报错。
 

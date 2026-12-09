@@ -40,6 +40,7 @@ Qoder CLI 自带的目录和平台提示属于转发主机。工具提示已明�
 
    ```powershell
    node tools/test_markup.mjs
+   node tools/test_qoder_flat_tools.mjs
    node tools/test_dsml_mixed.mjs
    node tools/test_tool_history.mjs
    node tools/test_completion_gateway.mjs

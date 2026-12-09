@@ -1,7 +1,7 @@
 {
   "provider": "qoder-intl",
   "source": "Official worker SDK initialize (host GUI session)",
-  "updatedAt": "2026-11-04T07:45:37.525Z",
+  "updatedAt": "2026-12-08T02:18:01.572Z",
   "models": [
     {
       "id": "auto",
@@ -34,6 +34,12 @@
       "reasoning": true
     },
     {
+      "id": "qmodel_latest",
+      "display": "Qwen4-Max",
+      "context": 200000,
+      "reasoning": true
+    },
+    {
       "id": "qmodel_38max",
       "display": "Qwen3.8-Max",
       "context": 200000,
@@ -42,6 +48,18 @@
     {
       "id": "qfmodel",
       "display": "Qwen3.8-Flash",
+      "context": 200000,
+      "reasoning": true
+    },
+    {
+      "id": "mmodel_latest",
+      "display": "MiniMax-M4",
+      "context": 200000,
+      "reasoning": true
+    },
+    {
+      "id": "jmodel",
+      "display": "Step-5",
       "context": 200000,
       "reasoning": true
     },
@@ -56,6 +74,12 @@
       "display": "Kimi-K2.8-Preview",
       "context": 200000,
       "reasoning": false
+    },
+    {
+      "id": "gmodel_latest",
+      "display": "GLM-5.4",
+      "context": 200000,
+      "reasoning": true
     },
     {
       "id": "gmodel",
@@ -84,6 +108,12 @@
     {
       "id": "mmodel",
       "display": "MiniMax-M3.1-Flash",
+      "context": 200000,
+      "reasoning": true
+    },
+    {
+      "id": "xmodel",
+      "display": "MiMo-V2.6-Pro",
       "context": 200000,
       "reasoning": true
     }
